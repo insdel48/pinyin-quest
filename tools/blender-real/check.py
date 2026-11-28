@@ -12,7 +12,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
     "hero": dict(
-        model="models/hero.glb", root="Hero", triangles=60000, yaw=-55, distance=3.12,
+        model="models/hero.glb", root="Hero", triangles=72000, yaw=-55, distance=3.12,
         attachments={"Muzzle":"hand_l", "Bracer":"hand_l"},
         action_frames={
             "Idle": (3, .50, 2.30), "Cast": (.7, .15, .35), "Hit": (.6, .15, .35),
@@ -55,7 +55,8 @@ def inspect(spec):
         assert ("mesh" in by_name[child]) == is_mesh, child
     materials={m["name"]:m for m in doc["materials"]}
     if spec["root"] == "Hero":
-        assert "jacket" in materials
+        # The game dyes every material named jacket*; the hood strip comes with the head scan.
+        assert {"jacket", "jacket hood"} <= materials.keys()
         # Blender +90° around Z is glTF +90° around Y. q and -q are equivalent.
         x, y, z, w = roots[0]["rotation"]
         assert abs(x)+abs(z) < 1e-6 and abs(abs((y+w)*math.sqrt(.5))-1) < 1e-6
@@ -205,10 +206,10 @@ def capture_red_jacket(page, result):
         root.traverse(object => {
             if (!object.isMesh) return;
             for (const material of [object.material].flat()) {
-                if (material.name === "jacket") jackets.add(material);
+                if (material.name.startsWith("jacket")) jackets.add(material);
             }
         });
-        if (jackets.size !== 1) throw new Error("Viewer could not find the jacket material");
+        if (jackets.size !== 2) throw new Error("Viewer expected the jacket and jacket hood materials");
         for (const material of jackets) material.color.setHex(0x8e2a22);
         document.getElementById("info").style.display = "none";
     }""")

@@ -138,8 +138,8 @@ export class World {
   private heroMats: THREE.MeshStandardMaterial[] = [];
   private bracerGlow: THREE.MeshStandardMaterial[] = [];
   private muzzleNode: THREE.Object3D | null = null;
-  private jacket: THREE.MeshStandardMaterial | null = null;
-  private jacketColor = new THREE.Color();
+  /** 外套和兜帽（脖子后面那一圈）分属两种材质，换衣服时一起染色 */
+  private jackets: { mat: THREE.MeshStandardMaterial; color: THREE.Color }[] = [];
   private outfit: OutfitId = "tee";
   private heroDX = 0; private heroFlash = 0; private charge = 0;
   // 特效
@@ -214,8 +214,7 @@ export class World {
     this.heroMats = allMats(root);
     this.bracerGlow = glowMats(root);
     this.muzzleNode = root.getObjectByName("Muzzle") ?? null;
-    this.jacket = this.heroMats.find(m => m.name.startsWith("jacket")) ?? null;
-    if (this.jacket) this.jacketColor.copy(this.jacket.color);
+    this.jackets = this.heroMats.filter(m => m.name.startsWith("jacket")).map(mat => ({ mat, color: mat.color.clone() }));
     this.setOutfit(this.outfit);
   }
 
@@ -232,7 +231,7 @@ export class World {
   setOutfit(id: OutfitId) {
     this.outfit = id;
     const c = OUTFITS[id];
-    if (this.jacket) this.jacket.color.copy(c === null ? this.jacketColor : new THREE.Color(c));
+    for (const j of this.jackets) j.mat.color.copy(c === null ? j.color : new THREE.Color(c));
   }
 
   /** 打赢了：小乐做胜利动作 */

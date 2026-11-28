@@ -1,12 +1,10 @@
-"""Build the Tripo xiaole mesh, corrected textures and game rig in Blender."""
+"""Build xiaole from two Tripo scans (body, high-detail head), with the game rig, in Blender."""
 import math
 from pathlib import Path
 import sys
 
 import bpy
-from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Quaternion, Vector
-from mathutils.bvhtree import BVHTree
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,6 +15,21 @@ SIZE = 2048
 HEIGHT = 1.22
 HEAD_NECK = (.006, .008, .790)
 HEAD_PITCH = 9
+# The head scan's nose tip and the body scan's nose tip, in each scan's own
+# normalized space (the head scan is 1 unit tall, the body scan 1 unit tall).
+HEAD_SOURCE = np.array((.029, -.281, .703))
+HEAD_TARGET = np.array((.0156, -.068, .878))
+HEAD_SCALE = .39
+# The cut is lower at the front, so the new scan supplies the whole neck,
+# and higher at the back, where both scans' hoods coincide.
+NECK_PLANE = (0, 0, .797)
+NECK_NORMAL = (0, -.15, 1)
+NECK_SKIRT = .022
+# Below this height and outside the neck, the head scan's faces are hood.
+NECK_AXIS = (.012, .008)
+HOOD_TOP = .823
+HOOD_RADIUS = .075
+TRIANGLES = 71_900
 JACKET_FACTOR = .20
 WRIST = np.array((.149, -.027, .479))
 FOREARM = np.array((-.12, .39, .913))
@@ -63,34 +76,10 @@ def geometry(body):
     loops = np.array([p.loop_indices[:] for p in mesh.polygons])
     return points, normals, faces, uv[loops]
 
-
-def fringe_island(body, points, faces, uv):
-    """Find the UV chart containing the overhanging fringe in the Tripo head."""
-    tree = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
-    _, _, seed, _ = tree.ray_cast((.0136,-1,.9351), (0,1,0))
-    assert seed is not None
-    corners = np.round(uv, 6)
-    by_uv = {}
-    for index in np.flatnonzero(points[faces,2].min(axis=1) > .885):
-        for corner in corners[index]:
-            by_uv.setdefault(tuple(corner), set()).add(index)
-    selected = {seed}
-    pending = [seed]
-    while pending:
-        index = pending.pop()
-        for corner in corners[index]:
-            nearby = by_uv.get(tuple(corner), set()) - selected
-            selected.update(nearby)
-            pending.extend(nearby)
-    result = np.zeros(len(faces), dtype=bool)
-    result[list(selected)] = True
-    return result
-
-
-def atlas_surface(points, normals, faces, uv, fringe, original):
-    """Rasterize the original UV triangles to recover surface position and facing."""
-    atlas = np.zeros((SIZE, SIZE, 11), dtype=np.float32)
-    for face, triangle, hair in zip(faces, uv*SIZE-.5, fringe):
+def atlas_surface(points, faces, uv):
+    """Rasterize the UV triangles to recover the surface position of each texel."""
+    atlas = np.zeros((SIZE, SIZE, 4), dtype=np.float32)
+    for face, triangle in zip(faces, uv*SIZE-.5):
         low = np.maximum(0, np.ceil(triangle.min(axis=0)).astype(int))
         high = np.minimum(SIZE-1, np.floor(triangle.max(axis=0)).astype(int))
         if np.any(high < low):
@@ -109,25 +98,21 @@ def atlas_surface(points, normals, faces, uv, fringe, original):
             w = np.column_stack((1-u[hit]-v[hit], u[hit], v[hit]))
             region = atlas[low[1]:high[1]+1, low[0]:high[0]+1]
             region[hit, :3] = w @ points[face]
-            region[hit, 3:6] = w @ normals[face]
-            region[hit, 6] = 1
-            region[hit, 7] = hair
-            region[hit, 8:11] = w @ original[face]
+            region[hit, 3] = 1
     return atlas
 
 
-def source_maps(body):
-    imported = body.data.materials[0]
+def source_maps(obj):
+    imported = obj.data.materials[0]
     maps = {}
     for node in imported.node_tree.nodes:
         if node.type == "TEX_IMAGE":
             image = node.image
-            role = image.name.rsplit("_", 1)[-1]
+            role = image.name.rsplit("_", 1)[-1].split(".")[0]
             pixels = read_pixels(image)
             # Area downsampling preserves the weave and avoids high-frequency aliasing.
             maps[role] = pixels.reshape(SIZE, 2, SIZE, 2, 4).mean(axis=(1, 3))
     return imported, maps
-
 
 def bake_ao(body, material):
     scene = bpy.context.scene
@@ -158,518 +143,179 @@ def bake_ao(body, material):
     return pixels
 
 
-# Landmarks in the orthographic model inspection (700 px, 0.38 m across)
-# and the 1024×1536 concept. The residual warp compensates for shape differences
-# after the camera fit, especially the height of each eye and the smile.
-LANDMARKS = (
-    ((334,272), (475,155)), ((422,272), (549,166)),
-    ((353,273), (491,159)), ((403,275), (535,166)),
-    ((316,271), (456,153)), ((445,273), (567,169)),
-    ((325,241), (463,140)), ((433,245), (552,150)),
-    ((383,311), (511,195)), ((366,324), (495,202)), ((395,324), (529,205)),
-    ((336,355), (475,219)), ((418,355), (548,223)), ((377,356), (512,229)),
-    ((374,413), (506,266)),
-    ((296,352), (433,207)), ((462,365), (565,226)), ((375,219), (510,138)),
-    ((341,425), (473,254)), ((422,419), (538,251)), ((375,478), (499,305)),
-    ((306,234), (435,153)), ((454,220), (566,135)),
-)
+def delete_faces(obj, doomed):
+    import bmesh
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    mesh.faces.ensure_lookup_table()
+    bmesh.ops.delete(mesh, geom=[mesh.faces[i] for i in np.flatnonzero(doomed)], context="FACES")
+    mesh.to_mesh(obj.data)
+    mesh.free()
+    obj.data.update()
 
 
-def rbf(a, b):
-    delta = a[:, None, :] - b[None, :, :]
-    square = (delta*delta).sum(axis=2)
-    return square*np.log(np.maximum(square, 1e-12))
+def face_centers(obj):
+    centers = np.empty(len(obj.data.polygons)*3, dtype=np.float32)
+    obj.data.polygons.foreach_get("center", centers)
+    return centers.reshape(-1, 3)
 
 
-def projection(body, positions):
-    scene = bpy.context.scene
-    tree = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
-    model = []
-    for (x, y), _ in LANDMARKS:
-        origin = ((x-350)*.38/700, -1, .87+(350-y)*.38/700)
-        hit, _, _, _ = tree.ray_cast(origin, (0, 1, 0))
-        if hit is None:
-            raise ValueError(f"Projection landmark missed the head at {(x, y)}")
-        model.append(tuple(hit))
-    source = np.array([target for _, target in LANDMARKS], dtype=float)
-    # Fit an orthographic camera, including yaw, pitch and roll, against landmarks.
-    model = np.array(model)
-    center = model.mean(axis=0)
-    target = source-source.mean(axis=0)
-    orientation = np.linalg.lstsq(model-center, target, rcond=None)[0]
-    u, singular, v = np.linalg.svd(orientation, full_matrices=False)
-    right, down = (u @ v).T
-    scale = singular.mean()
-    forward = np.cross(down, right)
-    camera = bpy.data.objects.new("Concept face projection", bpy.data.cameras.new("Concept face projection"))
-    scene.collection.objects.link(camera)
-    camera.data.type = "ORTHO"
-    camera.data.ortho_scale = 1536/scale
-    camera.data.shift_x = (.5-source[:, 0].mean()/1024)*1024/1536
-    camera.data.shift_y = source[:, 1].mean()/1536-.5
-    camera.location = Vector(center+forward*3)
-    camera.rotation_euler = Matrix(np.stack((right, -down, forward), axis=1)).to_euler()
-    camera.hide_render = True
-    scene.render.resolution_x, scene.render.resolution_y = 1024, 1536
-    bpy.context.view_layer.update()
-    screen = np.array([world_to_camera_view(scene, camera, Vector(p))[:2] for p in model])
-    projected = np.column_stack((screen[:, 0]*1024, (1-screen[:, 1])*1536))
-    origin = projected.mean(axis=0)
-    controls = (projected-origin)/100
-    linear = np.column_stack((np.ones(len(controls)), controls))
-    system = np.block([[rbf(controls, controls)+np.eye(len(controls))*.00015, linear],
-                       [linear.T, np.zeros((3, 3))]])
-    correction = np.linalg.solve(system, np.vstack((source-projected, np.zeros((3, 2)))))
-    # Orthographic projection is affine, so evaluate its Blender camera transform in bulk.
-    center_uv = world_to_camera_view(scene, camera, Vector(center))
-    eye = np.array([center_uv.x*1024, (1-center_uv.y)*1536])
-    screen_points = eye + scale*((positions-center) @ np.stack((right, down), axis=1))
-    for start in range(0, len(screen_points), 24000):
-        batch = screen_points[start:start+24000]
-        coordinates = (batch-origin)/100
-        design = np.column_stack((rbf(coordinates, controls), np.ones(len(batch)), coordinates))
-        batch += design @ correction
-    return screen_points, forward
+def face_colors(obj, color):
+    """Sample the base color at the UV center of every face."""
+    mesh = obj.data
+    uv = np.empty(len(mesh.loops)*2, dtype=np.float32)
+    mesh.uv_layers.active.data.foreach_get("uv", uv)
+    starts = np.empty(len(mesh.polygons), dtype=np.int32)
+    totals = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    center = np.add.reduceat(uv.reshape(-1, 2), starts)/totals[:, None]
+    return sample(color, *(center*SIZE-.5).T)
 
 
-def polygon_margin(x, y, outline):
-    """Positive distance inside the reference skin silhouette, negative outside."""
-    inside = np.zeros(len(x), dtype=bool)
-    distance = np.full(len(x), np.inf)
-    for (ax, ay), (bx, by) in zip(outline, outline[1:]+outline[:1]):
-        if ay != by:
-            inside ^= ((y > ay) != (y > by)) & (x < ax+(bx-ax)*(y-ay)/(by-ay))
-        dx, dy = bx-ax, by-ay
-        t = np.clip(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy), 0, 1)
-        distance = np.minimum(distance, (x-ax-t*dx)**2+(y-ay-t*dy)**2)
-    return np.sqrt(distance)*np.where(inside, 1, -1)
+def skin(color):
+    red, green, blue = color[:, :3].T
+    return (red > .30) & (red-green > .07) & (red-blue > .13)
 
 
-def front_pixels(points):
-    return 350+points[:,0]*700/.38, 350+(.87-points[:,2])*700/.38
+def bisect(obj, keep_above):
+    """Cut along the neck plane: it sits under the chin and above the hood's crown.
+
+    The kept head gets a skirt hanging from the cut edge, so the neck reaches
+    into the body's collar without a gap at any viewing angle."""
+    import bmesh
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    bmesh.ops.bisect_plane(mesh, geom=mesh.verts[:]+mesh.edges[:]+mesh.faces[:], dist=1e-6,
+                           plane_co=NECK_PLANE, plane_no=NECK_NORMAL,
+                           clear_inner=keep_above, clear_outer=not keep_above)
+    if keep_above:
+        rim = [edge for edge in mesh.edges if edge.is_boundary]
+        skirt = bmesh.ops.extrude_edge_only(mesh, edges=rim)["geom"]
+        bmesh.ops.translate(mesh, verts=[v for v in skirt if isinstance(v, bmesh.types.BMVert)],
+                            vec=(0, 0, -NECK_SKIRT))
+    bmesh.ops.triangulate(mesh, faces=[face for face in mesh.faces if len(face.verts) > 3])
+    mesh.to_mesh(obj.data)
+    mesh.free()
+    obj.data.update()
 
 
-# In the 700 px front registration, the brow centers are around rows 238–244.
-# Keep the solid cap above that band and let narrower ends fall from its edge.
-FRINGE_X = (244,265,285,311,339,366,394,420,448,465,481,500)
-FRINGE_Y = (275,242,221,212,207,202,191,186,195,214,246,281)
-FRINGE_LOCKS = (
-    (272,-7,11,14), (296,-11,14,24), (323,-20,19,27),
-    (350,-16,12,24), (376,-21,19,33), (405,-8,16,22),
-    (434,-13,17,32), (462,-5,12,33), (483,-2,8,22),
-)
+def remove_head(body):
+    """Drop the full-body scan's low-detail head; the collar and hood stay."""
+    bisect(body, keep_above=False)
 
 
-def fringe_root(px):
-    """Interpolate the sweep without corners at the control points."""
-    i = np.clip(np.searchsorted(FRINGE_X,px)-1,0,len(FRINGE_X)-2)
-    grid_x,grid_y = np.array(FRINGE_X),np.array(FRINGE_Y)
-    slopes = np.gradient(grid_y,grid_x)
-    span = grid_x[i+1]-grid_x[i]
-    t = np.clip((px-grid_x[i])/span,0,1)
-    return ((2*t**3-3*t*t+1)*grid_y[i]+(t**3-2*t*t+t)*span*slopes[i]
-            +(-2*t**3+3*t*t)*grid_y[i+1]+(t**3-t*t)*span*slopes[i+1])
+def drop_fragments(obj, smallest=60):
+    import bmesh
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    mesh.faces.ensure_lookup_table()
+    island = np.full(len(mesh.faces), -1)
+    count = 0
+    for face in mesh.faces:
+        if island[face.index] >= 0:
+            continue
+        island[face.index] = count
+        pending = [face]
+        while pending:
+            for edge in pending.pop().edges:
+                for other in edge.link_faces:
+                    if island[other.index] < 0:
+                        island[other.index] = count
+                        pending.append(other)
+        count += 1
+    mesh.free()
+    delete_faces(obj, np.bincount(island)[island] < smallest)
 
 
-def fringe_paint(px, py):
-    """Tapered curved locks, with narrow individual fibers around their ends."""
-    row = fringe_root(px)
-    hair = smooth(row+3.5,row-4.5,py)
-    fiber = np.zeros_like(hair)
-    for center,drift,width,length in FRINGE_LOCKS:
-        distance = (py-row+8)/length
-        t = np.clip(distance,0,1)
-        centerline = center+drift*(.38*t+.62*t*t)
-        taper = width*(1-.96*t**1.45)
-        u = (px-centerline)/taper
-        stalk = smooth(1.21,.70,abs(u))*smooth(1.025,.85,distance)
-        stalk *= smooth(-.20,.06,distance)
-        hair = np.maximum(hair,stalk)
-        fiber += .86*stalk*(.56*np.cos(u*13+.4*t)+.44*np.sin(u*28+.7*t))
-        wisps = (np.exp(-((u-.95)/.13)**2)+np.exp(-((u+1.03)/.10)**2))
-        hair = np.maximum(hair,.59*wisps*smooth(1.04,.72,distance)*smooth(.15,.49,distance))
-    return hair, np.clip(fiber,-1,1)
+def load_head(budget):
+    """Fit the high-detail head-and-shoulders scan onto the body's neck."""
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=str(ART/"tripo"/"xiaole-head-raw.glb"), merge_vertices=True)
+    imported = set(bpy.context.scene.objects) - before
+    head, = [obj for obj in imported if obj.type == "MESH"]
+    head.name = "Xiaole Head"
+    activate(head)
+    bpy.ops.object.parent_clear(type="CLEAR_KEEP_TRANSFORM")
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    for obj in imported - {head}:
+        bpy.data.objects.remove(obj)
+    points = np.array([v.co[:] for v in head.data.vertices])
+    points = (points-HEAD_SOURCE)*HEAD_SCALE + HEAD_TARGET
+    head.data.vertices.foreach_set("co", points.astype(np.float32).ravel())
+    head.data.update()
+    # Keep the head and the bare neck, which tucks under the body's collar;
+    # the scan's own hood and shoulders give way to the body's.
+    imported, maps = source_maps(head)
+    bisect(head, keep_above=True)
+    drop_fragments(head)
+    triangles = sum(len(p.vertices)-2 for p in head.data.polygons)
+    if triangles > budget:
+        reduce_inside_charts(head, budget)
+    return head, imported, maps
 
 
-def ear_fields(points, margin=0):
-    """Side registrations for the original ears, prior to fitting them higher."""
-    x,y,_ = points.T
-    _,row = front_pixels(points)
-    profile = 350+y*700/.38
-    opposite = 700-profile
-    left = [(346,306),(377,296),(391,275),(409,275),(422,293),(425,332),
-            (431,352),(418,375),(395,397),(367,397),(348,380),(340,353)]
-    right = [(295,264),(315,255),(331,265),(347,286),(352,307),(337,329),
-             (350,346),(338,369),(312,370),(290,351),(283,332),(293,314)]
-    a = smooth(-6-margin,7-margin,polygon_margin(profile,row,left))
-    b = smooth(-6-margin,7-margin,polygon_margin(opposite,row,right))
-    a *= smooth(.055-.0005*margin,.071-.0005*margin,x)
-    b *= smooth(.029-.0005*margin,.043-.0005*margin,-x)
-    return a,b
-
-def ear_section(points):
-    """Oval ear cross-section in each projected side of the fitted head."""
-    x,y,_ = points.T
-    _,row = front_pixels(points)
-    profile = 350+y*700/.38
-    left = x>=.014
-    center = np.where(left,298,289)
-    depth = np.where(left,profile,700-profile)
-    across = (depth-np.where(left,397,319)+.12*(row-center))/np.where(left,28,26)
-    height = (row-center)/np.where(left,43,41)
-    return across,height,np.hypot(across,height)
-
-
-
-def face_shape(points):
-    """Narrow the lower cheeks and soften the folds outside the mouth."""
-    x, y, z = points.T
-    px, py = front_pixels(points)
-    mid = .0144
-    distance = abs(x-mid)
-    front = smooth(.038,-.029,y)
-    lower_face = smooth(299,351,py)*smooth(458,418,py)
-    outer = smooth(.010,.049,distance)*smooth(.085,.058,distance)
-    ears = smooth(.086,.060,distance)
-    cheek = np.exp(-((distance-.040)/.024)**2-((py-365)/58)**2)
-    mouth_sides = np.exp(-((distance-.030)/.013)**2-((py-350)/43)**2)
-    delta_x = -(x-mid)*(.245*lower_face*outer*front)
-    delta_y = (.0075*cheek+.0065*mouth_sides)*front*ears*smooth(294,330,py)
-    delta_y += .0081*front*np.exp(-((py-355)/17)**2-(distance/.035)**4)
-    delta_y += .0027*front*np.exp(-((py-379)/13)**2-(distance/.035)**2)
-    delta_y += .0008*front*np.exp(-((py-420)/26)**2-(distance/.040)**2)
-    delta_y -= .0186*front*np.exp(-((py-319)/21)**2-(distance/.022)**2)
-    delta_y -= .0068*front*np.exp(-((py-287)/32)**2-(distance/.016)**2)
-    for brow in (335,421):
-        delta_y -= .0024*front*np.exp(-((px-brow)/28)**2-((py-241)/11)**2)
-    delta_z = .0140*front*np.exp(-((py-423)/41)**2-(distance/.048)**2)
-    # Level the mouth without taking the small rise out of the smile.
-    delta_z += (x-mid)*.050*front*np.exp(-((py-352)/24)**2-(distance/.039)**4)
-    # Start from the scan's rim, then seat each ear higher and nearer the head.
-    left_ear,right_ear = ear_fields(points, margin=15)
-    ear = left_ear+right_ear
-    ear_row = np.where(x>=mid,328,311)
-    ear_depth = np.where(x>=mid,.017,.013)
-    delta_x -= .0072*(left_ear-right_ear)
-    delta_y += (ear_depth-y)*.14*ear
-    delta_z += (.0125+.075*(py-ear_row)*.38/700)*ear
-    delta_z += .0038*smooth(320,280,py)*ear
-    # Round the ridge against the skull, then give the lobule and helix
-    # their own depth so the outer tip cannot flare like the scan.
-    moved = points+np.column_stack((delta_x,delta_y,delta_z))
-    across,height,radial = ear_section(moved)
-    side_sign = np.where(x>=mid,1,-1)
-    skull_width = np.where(x>=mid,.066,.044)
-    contour = np.sqrt(np.maximum(0,1-radial*radial))
-    bowl = np.exp(-((across-.12)/.40)**2-((height-.07)/.53)**2)
-    rim = np.exp(-((radial-.76)/.14)**2)
-    lobule = np.exp(-((across+.05)/.33)**2-((height-.68)/.23)**2)
-    ear_surface = side_sign*(skull_width+.013*contour+.0047*rim+.0037*lobule-.0045*bowl)
-    response = np.where(x>=mid,.79,.49)
-    delta_x += (ear_surface-moved[:,0])*response*ear
-    # Open the eyelid relief slightly around each eye's center.
-    for center, row in ((-.008,270),(.0385,273)):
-        eye = np.exp(-((x-center)/.017)**4-((py-row)/22)**4)*smooth(-.026,-.049,y)
-        delta_z += .095*(row-py)*.38/700*eye
-    return points + np.column_stack((delta_x,delta_y,delta_z))
+def reduce_inside_charts(obj, budget):
+    """Decimate without moving UV chart borders, which would smear the face texture."""
+    import bmesh
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    uv = mesh.loops.layers.uv.active
+    border = set()
+    for edge in mesh.edges:
+        loops = [loop for face in edge.link_faces for loop in face.loops if loop.edge == edge]
+        if len(loops) != 2:
+            border.update(v.index for v in edge.verts)
+            continue
+        a, b = loops
+        # Adjacent faces wind the shared edge in opposite directions.
+        if ((a[uv].uv-b.link_loop_next[uv].uv).length > 1e-5
+                or (a.link_loop_next[uv].uv-b[uv].uv).length > 1e-5):
+            border.update(v.index for v in edge.verts)
+    mesh.free()
+    group = obj.vertex_groups.new(name="Inside UV charts")
+    group.add([v.index for v in obj.data.vertices if v.index not in border], 1, "REPLACE")
+    activate(obj)
+    modifier = obj.modifiers.new("Game polygon budget", "DECIMATE")
+    modifier.vertex_group = group.name
+    modifier.ratio = budget/sum(len(p.vertices)-2 for p in obj.data.polygons)
+    for _ in range(8):
+        evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        reached = sum(len(p.vertices)-2 for p in evaluated.polygons)
+        print(f"Head decimation ratio {modifier.ratio:.3f}: {reached} triangles")
+        if reached <= budget:
+            break
+        modifier.ratio *= .995*budget/reached
+    assert reached <= budget, "The UV chart borders alone exceed the head's triangle budget"
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+    obj.vertex_groups.remove(obj.vertex_groups["Inside UV charts"])
 
 
-def reshape_head(body, points, faces, uv):
-    """Edit the original head in place while keeping the UVs and body topology."""
-    fringe = fringe_island(body, points, faces, uv)
-    px, py = front_pixels(points)
-    # The outer fringe has a separate UV chart. Lift its leading edge and keep
-    # the transition at the crown and temples fixed to the neighboring mesh.
-    vertices, equivalent, edges = vertex_graph(body, points)
-    a,b,degrees = neighbor_indices(edges,len(vertices))
-    counts = np.bincount(equivalent)
-
-    def canonical(values):
-        return np.bincount(equivalent,weights=values)/counts
-
-    incident = np.bincount(faces.ravel(), minlength=len(points))
-    hair = canonical(np.bincount(faces[fringe].ravel(), minlength=len(points))/incident)
-    for _ in range(9):
-        neighboring = np.bincount(a,weights=hair[b],minlength=len(vertices))/degrees
-        hair += .48*(neighboring-hair)
-    contact = hair[equivalent]
-    front = smooth(.015,-.036,points[:,1])
-    trim = (smooth(254,309,px)*smooth(491,451,px)
-            *smooth(115,247,py)*smooth(326,278,py)*front*contact)
-    shaped = face_shape(points)
-    shaped += (points-shaped)*contact[:,None]
-    center_lock = .0042*np.exp(-((px-331)/42)**2)*smooth(201,256,py)
-    shaped[:,2] += (.027+center_lock)*trim
-    shaped[:,1] += .007*trim
-    _, moved_row = front_pixels(shaped)
-    low_lock = fringe_root(px)-7
-    dangling = np.maximum(0,moved_row-low_lock)
-    sweep = smooth(250,285,px)*smooth(493,461,px)*front*contact*smooth(312,270,py)
-    shaped[:,2] += (dangling-8*np.tanh(dangling/8))*.38/700*sweep
-    shaped[:,1] += .003*sweep*smooth(6,24,dangling)
-
-    # Relax cheek and neck scans across UV seams while holding the nose tip,
-    # eyelids and lip contour.
-    x,y,z = points.T
-    collar = (smooth(.010,.028,x)*smooth(.077,.055,x)*smooth(-.010,-.042,y)
-              *smooth(.758,.791,z)*smooth(.855,.817,z))
-    cheeks = (smooth(282,309,px)*smooth(487,453,px)*smooth(295,321,py)
-              *smooth(440,401,py)*smooth(.025,-.045,y))
-    features = np.exp(-((px-378)/44)**6-((py-353)/15)**4)
-    temples = (smooth(258,283,py)*smooth(349,314,py)
-               *np.exp(-((abs(x-.014)-.052)/.022)**2)*smooth(.038,-.017,y))
-    tips = contact*front*smooth(166,217,py)*smooth(293,253,py)
-    ear_l,ear_r = ear_fields(points, margin=14)
-    relaxation = canonical(np.maximum.reduce((.75*collar,.68*cheeks*(1-features),
-                                              .91*temples,.64*tips,.63*(ear_l+ear_r))))
-    relaxed = np.column_stack([canonical(axis) for axis in shaped.T])
-    initial = relaxed.copy()
-    for _ in range(13):
-        mean = np.column_stack([np.bincount(a,weights=c[b],minlength=len(vertices))/degrees
-                                for c in relaxed.T])
-        relaxed += relaxation[:,None]*(mean-relaxed)
-    # A narrow inward fold below the scan's right tragus reads as a pointed
-    # ear at game distance. Relax that lateral ridge without changing height.
-    ear_profile = 350+y*700/.38
-    right_ridge = (smooth(.029,.053,-x)*smooth(255,285,py)*smooth(415,380,py)
-                   *np.exp(-((ear_profile-382)/37)**4))
-    lateral_relaxation = .75*canonical(right_ridge)
-    for _ in range(14):
-        mean = np.bincount(a,weights=relaxed[b,0],minlength=len(vertices))/degrees
-        relaxed[:,0] += lateral_relaxation*(mean-relaxed[:,0])
-    shaped += np.clip(relaxed-initial,-.0055,.0055)[equivalent]
-
-    # Correct the crown rise caused by the new head tilt without rescaling
-    # the shoes, body, skeleton or hand offsets.
-    pitch = math.radians(HEAD_PITCH)
-    _, neck_y, neck_z = HEAD_NECK
-    posed_z = neck_z+(shaped[:,2]-neck_z)*math.cos(pitch)+(shaped[:,1]-neck_y)*math.sin(pitch)
-    target = points[:,2].max()
-    excess = max(0,posed_z.max()-target) / math.cos(pitch)
-    shaped[:,2] -= excess*smooth(target-.034,target-.002,posed_z)
-
-    mesh = body.data
-    original = np.array([n.vector[:] for n in mesh.corner_normals])
-    mesh.vertices.foreach_set("co",shaped.astype(np.float32).ravel())
-    mesh.update()
-    influence = smooth(0,.0028,np.linalg.norm(shaped-points,axis=1))
-    normals = np.array([v.normal[:] for v in mesh.vertices])
-    loops = np.array([loop.vertex_index for loop in mesh.loops])
-    weight = influence[loops,None]
-    mesh.normals_split_custom_set(original*(1-weight)+normals[loops]*weight)
-    mesh.update()
-    return fringe
-
-def paint_eyes(color, px, py, front, concept):
-    """Align the photographed lid, iris and catchlight to level eyelid centers."""
-    for center, sign in ((334,1),(422,-1)):
-        u = (px-center)/23.4
-        v = (py-273.5)/10.5
-        source_x = 478 + sign*u*23
-        source_y = 154.1 + .11*(source_x-478) + v*8.1
-        eye = sample(concept,source_x,concept.shape[0]-1-source_y)[:,:3]
-        columns = [449,455,463,471,477,483,489,495,500]
-        upper = np.interp(source_x,columns,[157,153,150,147,147,149,152,158,164])
-        lower = np.interp(source_x,columns,[156,157,158,160,161,161,161,163,164])
-        aperture = smooth(upper-3.2,upper-.4,source_y)*smooth(lower+4,lower+.9,source_y)
-        weight = smooth(1.24,.94,abs(u))*aperture*front
-        # Lift the sclera at the corners while retaining the source lash line.
-        neutral = eye[:,0]-eye[:,2]
-        sclera = smooth(.22,.09,neutral)*smooth(.34,.67,eye[:,0])
-        sclera *= np.exp(-(v/.59)**4)
-        eye += (np.array([.859,.833,.796])-eye)*(.20*sclera[:,None])
-        color += (eye-color)*weight[:,None]
-
-        brow_u = (px-center)/25
-        brow = 242.5 - 5.1*(1-np.clip(brow_u*brow_u,0,1))-2.2*brow_u*sign
-        brow_x = 472+sign*brow_u*24
-        brow_y = 140-.11*(brow_x-472)+(py-brow)*.87
-        brow_rgb = sample(concept,brow_x,concept.shape[0]-1-brow_y)[:,:3]
-        detail = .57+.43*smooth(.70,.40,brow_rgb[:,0])
-        brow_mask = (smooth(1.18,.70,abs(brow_u))*np.exp(-((py-brow)/4.55)**2)
-                     *detail*front)
-        color += (np.array([.347,.240,.173])-color)*(.91*brow_mask[:,None])
+def head_material(head, imported, maps):
+    """Face and hair, plus the strip of hood the head scan supplies above the cut,
+    which is dyed with the rest of the jacket."""
+    base, normal, orm = (maps[key] for key in ("basecolor", "normal", "rm"))
+    centers = face_centers(head)
+    hood = ((centers[:,2] < HOOD_TOP) & (neck_distance(centers) > HOOD_RADIUS)
+            & ~skin(face_colors(head, base)))
+    ao = bake_ao(head, imported)
+    orm[:,:,0] = np.where(ao[:,:,3] > .5, .42+.58*ao[:,:,0], 1)
+    color, orm, normal = (TextureAtlas.pack_image("Xiaole Head Color", base, "sRGB"),
+                          TextureAtlas.pack_image("Xiaole Head ORM", orm, "Non-Color"),
+                          TextureAtlas.pack_image("Xiaole Head Normal", normal, "Non-Color"))
+    atlas = TextureAtlas.__new__(TextureAtlas)
+    atlas.images = (color, orm, normal)
+    head.data.materials.clear()
+    head.data.materials.append(atlas.make_material("Xiaole Head", 0))
+    head.data.materials.append(jacket_material(
+        "jacket hood", TextureAtlas.pack_image("Xiaole Hood Color", lighten(base), "sRGB"),
+        orm, normal))
+    head.data.polygons.foreach_set("material_index", hood.astype(np.int32))
 
 
-def finish_hair(positions, mask, fibers_at_edge, base, normal, orm):
-    x,y,z = positions.T
-    # Strands sweep across the fringe and turn downward over the temples.
-    azimuth = np.arctan2(x-.012,-y+.006)
-    bend = (z-.905)/.09
-    coord = azimuth + .71*bend + .25*np.sin(azimuth*2.6+bend*1.8)
-    flow = coord + .027*np.sin(bend*11+azimuth*8) + .017*np.cos(azimuth*13-bend*4)
-    groups = .008*np.cos(77*flow+.92*np.cos(bend*8)) + .007*np.sin(124*flow)
-    fibers = (.009*np.sin(557*flow)+.007*np.cos(841*flow+bend*3)
-              +.006*np.sin(1117*flow+np.cos(bend*14)))
-    sheen = np.exp(-((bend-.44-.14*np.cos(azimuth*2.9))/.36)**2)
-    sheen *= smooth(.18,.92,.48+.52*np.cos(77*flow))
-    lum = groups+fibers + .036*sheen + .022*fibers_at_edge
-    texture = np.array([.126,.091,.067])+lum[:,None]*np.array([1,.87,.76])
-    raw = base[:,:3]
-    # Keep the scan's actual flow wherever its albedo already shows dark hair.
-    preserve = .79*smooth(.31,.155,raw[:,0])
-    texture += (raw-texture)*preserve[:,None]
-    alpha = mask[:,None]
-    base[:,:3] += alpha*(texture-base[:,:3])
-    normal[:,:3] += .52*alpha*(np.array([.5,.5,1])-normal[:,:3])
-    orm[:,1] += mask*(.82+.047*np.sin(77*flow)-orm[:,1])
-    orm[:,2] *= 1-.85*mask
+def neck_distance(points):
+    return np.hypot(points[:,0]-NECK_AXIS[0], points[:,1]-NECK_AXIS[1])
 
-
-def repair_face(body, positions, normals, fringe, original, base, normal, orm):
-    x,y,z = positions.T
-    px,py = front_pixels(positions)
-    profile = 350+y*700/.38
-    opposite = 700-profile
-    red,green,blue = base[:,:3].T.copy()
-    warm = smooth(.14,.30,red)*smooth(.05,.148,red-blue)*smooth(.013,.066,red-green)
-    neckline = np.interp(px,[240,275,300,328,350,374,394,421,452,482,516],
-                         [348,379,425,450,472,488,486,454,399,385,347])
-    head = smooth(neckline+3,neckline-8,py)
-    temple_l = np.interp(py,[190,220,250,275,300,330,365,399,431,459],
-                         [283,297,303,311,325,345,368,385,407,431])
-    temple_r = np.interp(py,[190,218,240,257,280,302,327,354,398,438],
-                         [452,432,416,397,375,357,343,331,296,284])
-    side = np.where(x>=.012,smooth(temple_l+3,temple_l-8,profile),
-                    smooth(temple_r-3,temple_r+8,opposite))
-    left,right = ear_fields(original)
-    ears = np.maximum(left,right)
-    forehead = (smooth(244,270,px)*smooth(515,481,px)*smooth(201,231,py)
-                *smooth(.014,-.035,y))
-    chin = (smooth(330,385,py)*smooth(247,290,px)*smooth(515,473,px)
-            *smooth(.065,.029,y))
-    forced = np.maximum.reduce((side*smooth(189,218,py),forehead,chin,ears))
-    roots = smooth(410,388,py)*smooth(.80,.91,z)
-    nape = smooth(.049,.084,y)*smooth(419,390,py)*(1-ears)
-    front_hair,edge_fibers = fringe_paint(px,py)
-    front_band = (smooth(250,281,px)*smooth(497,470,px)*smooth(.008,-.032,y)
-                  *smooth(299,269,py))
-    cap = fringe*smooth(302,269,py)*smooth(.027,-.026,y)
-    # The cheek extends behind the moving ear in the front projection. Limit
-    # its mask in height so the hood and lapels retain their original finish.
-    cheek_skin = (smooth(.072,.050,y)*smooth(292,326,py)*smooth(429,401,py)
-                  *smooth(235,259,px)*smooth(527,503,px))
-    lobe = np.where(x>=.014,
-                    np.exp(-((profile-401)/27)**2-((py-349)/39)**2)*smooth(.042,.064,x),
-                    np.exp(-((opposite-317)/26)**2-((py-337)/38)**2)*smooth(.024,.043,-x))
-    rounded_ear = np.maximum(ears,.94*lobe)
-    skin = np.maximum.reduce((np.maximum(warm*smooth(511,471,py),forced)*head,
-                              rounded_ear,cheek_skin))
-    original_hair = np.maximum.reduce((roots*smooth(.35,.21,red),nape,cap))
-    original_hair *= 1-smooth(.18,.84,skin)
-    hair = original_hair+(front_hair-original_hair)*front_band
-    # Sweep the rear hair around the ear instead of ending it in a
-    # rectangular edge across the side of the head.
-    ear_u,_,ear_radius = ear_section(positions)
-    behind = np.where(x>=.014,ear_u,-ear_u)
-    rear_hair = (smooth(1.03,1.57,behind)*smooth(.049,.079,y)
-                 *smooth(410,381,py)*smooth(270,309,py))
-    hair = np.maximum(hair,.90*rear_hair*smooth(.48,.20,red))
-    rear_crown = (smooth(.047,.068,y)*smooth(417,391,py)
-                  *smooth(.022,.040,abs(x-.014)))
-    hair = np.maximum(hair,rear_crown*(1-ears))
-    hair *= 1-.98*rounded_ear
-    # Let the skin carry the nape color below the rounded hair contour.
-    hair *= 1-.96*smooth(2.6,1.1,ear_radius)*cheek_skin
-    finish_hair(positions,hair,edge_fibers*front_band,base,normal,orm)
-    skin = np.maximum(skin,front_band*smooth(153,210,py))*(1-hair)
-
-    image = bpy.data.images.load(str(ART/"tasks"/"A-hero.png"), check_existing=True)
-    concept = read_pixels(image)
-
-    def palette_color(xy, radius=5):
-        x0,y0 = xy
-        row = image.size[1]-1-y0
-        return np.median(concept[row-radius:row+radius+1,x0-radius:x0+radius+1,:3],axis=(0,1))
-
-    # The exposed cheek gives the shared skin hue. Actual image values are
-    # kept on the front, including the socket, bridge and under-chin shadow.
-    cheek_color = palette_color((449,191))
-    warm_cheek = palette_color((457,180))
-    shade_color = palette_color((477,252))
-    neck_sample = palette_color((493,307))
-    hue = .70*cheek_color+.30*warm_cheek
-    warm_variation = .013*np.sin(x*43+z*29)+.007*np.cos(y*78-z*61)
-    blush = np.exp(-((abs(x-.014)-.039)/.024)**2-((py-339)/37)**2)
-    lower = smooth(354,444,py)*smooth(.002,.052,y)
-    tilting = smooth(430,477,py)
-    continuous = hue+warm_variation[:,None]+blush[:,None]*np.array([.039,-.017,-.025])
-    continuous += .69*lower[:,None]*(shade_color-continuous)
-    continuous += .57*tilting[:,None]*(neck_sample-continuous)
-
-    use = (z > .766) & (z < .968) & (skin > .001)
-    coords,forward = projection(body,positions[use])
-    sx,sy = coords.T
-    reference = sample(concept,sx,image.size[1]-1-sy)[:,:3]
-    outline = [(398,159),(417,163),(428,152),(448,157),(468,141),(492,147),
-               (520,127),(544,123),(560,121),(573,151),(579,177),(588,191),
-               (589,220),(572,236),(551,254),(527,268),(517,321),(487,331),
-               (426,303),(435,266),(426,238),(403,222),(388,203),(386,174)]
-    margin = polygon_margin(sx,sy,outline)
-    xx,yy,_ = positions[use].T
-    qx,qy = px[use],py[use]
-    facing = normals[use] @ forward
-    front = smooth(.076,.048,abs(xx-.014))*smooth(.020,-.042,yy)
-    transfer = np.maximum(.94*front,.88*smooth(.10,.76,facing))*smooth(-1,24,margin)
-    transfer *= smooth(328,298,sy)*(1-.95*ears[use])
-    bags = np.maximum(np.exp(-((qx-334)/32)**4),np.exp(-((qx-422)/32)**4))
-    bags *= np.exp(-((qy-294)/12)**2)
-    creases = np.exp(-((abs(qx-377)-55)/23)**2-((qy-356)/30)**2)
-    transfer *= (1-.54*bags)*(1-.57*creases)
-    right_rim = np.exp(-((xx+.044)/.014)**2-((qy-336)/44)**2)*smooth(-.030,.003,yy)
-    transfer *= 1-.56*right_rim
-    transfer *= 1-.43*smooth(410,450,qy)
-    # Only suppress the source hair fringe and a duplicate of the iris/lip
-    # about to be registered symmetrically. Keep the broader photographic tone.
-    transfer *= np.maximum(smooth(137,157,sy),smooth(.28,.57,reference[:,0]))
-    eyes = np.maximum(np.exp(-((qx-334)/25)**6),np.exp(-((qx-422)/25)**6))
-    orbital = eyes*np.exp(-((qy-273)/11)**4)
-    lip_region = np.exp(-((qx-377)/44)**6-((qy-352)/10)**4)
-    transfer *= 1-.82*np.maximum(orbital,lip_region)*smooth(.48,.22,reference[:,0])
-    corrected = continuous[use]+(reference-continuous[use])*transfer[:,None]
-
-    lip_u = abs((qx-377)/41)
-    reach = np.minimum(1,lip_u)
-    vertical = qy-(355.5-2.4*reach**.9)
-    lip_row = 224.7-5.7*reach**1.3
-    lip = sample(concept,510-34*lip_u,image.size[1]-1-(lip_row+.69*vertical))[:,:3]
-    lip_mask = smooth(1.18,.94,lip_u)*smooth(18,10,abs(vertical))*front
-    corrected += (lip-corrected)*(.95*lip_mask[:,None])
-    face_forward = smooth(.017,-.034,yy)*(1-left[use])*(1-right[use])
-    paint_eyes(corrected,qx,qy,face_forward,concept)
-
-    ear_u,ear_v,ear_r = ear_section(positions[use])
-    ear_visible = smooth(1.12,.91,ear_r)*np.maximum(ears[use],.77*rounded_ear[use])
-    concha = np.exp(-((ear_u-.15)/.41)**2-((ear_v+.025)/.52)**2)
-    rim = np.exp(-((ear_r-.80)/.13)**2)
-    rim *= 1-.56*smooth(-.2,.75,ear_u)
-    attached = np.exp(-((ear_r-1.00)/.13)**2)*smooth(-.35,.75,ear_u+.25*ear_v)
-    bowl_shade = np.where(xx>=.014,1,.62)
-    ear_tone = continuous[use]+(concha*bowl_shade)[:,None]*np.array([-.075,-.132,-.112])
-    ear_tone += rim[:,None]*np.array([.067,.042,.026])
-    ear_tone += attached[:,None]*np.array([-.049,-.066,-.061])
-    corrected += (ear_tone-corrected)*ear_visible[:,None]
-    alpha = skin[use,None]
-    base[use,:3] += (corrected-base[use,:3])*alpha
-    normal[use,:3] += (np.array([.5,.5,1])-normal[use,:3])*.995*alpha
-    orm[use,0] += (.90-orm[use,0])*(.12+.29*right_rim)*skin[use]
-    orm[use,1] += (.78-orm[use,1])*skin[use]
-    orm[use,2] *= 1-skin[use]
-
-    # Replace the tooth-shaped color bleed on the neck/shirt line with a
-    # continuous bound collar in the same fabric and under the original lapels.
-    bound = np.interp(px,[324,344,365,384,399,416,433,453],
-                       [473,484,491,493,491,487,480,469])
-    trim = (smooth(320,348,px)*smooth(452,426,px)*smooth(.021,.003,y)
-            *smooth(42,14,abs(py-bound)))
-    fabric = np.array([.526,.479,.400]) + (.010*np.sin(1.7*px)*np.cos(1.2*py))[:,None]
-    edge = smooth(bound-2,bound+2,py)
-    neck_color = base[:,:3]+(continuous-base[:,:3])*.24
-    collar = neck_color*(1-edge[:,None])+fabric*edge[:,None]
-    base[:,:3] += (collar-base[:,:3])*trim[:,None]
-    normal[:,:3] += (np.array([.5,.5,1])-normal[:,:3])*.76*trim[:,None]
-    orm[:,1] += (.89-orm[:,1])*trim
-    orm[:,2] *= 1-trim
 
 
 def classify(points, color):
@@ -733,12 +379,10 @@ def pad_edits(original, modified, mask, covered):
     return canvas
 
 
-def textures(body, points, normals, faces, uv, arm, fringe, original):
-    imported, maps = source_maps(body)
-    atlas = atlas_surface(points, normals, faces, uv, fringe, original)
-    covered = atlas[:,:,6] != 0
+def textures(body, imported, maps, points, faces, uv, arm):
+    atlas = atlas_surface(points, faces, uv)
+    covered = atlas[:,:,3] != 0
     positions = atlas[covered, :3]
-    directions = atlas[covered, 3:6]
     base, normal, orm = (maps[key] for key in ("basecolor","normal","rm"))
     ao = bake_ao(body, imported)
     orm[:,:,0] = np.where(ao[:,:,3] > .5, .42+.58*ao[:,:,0], 1)
@@ -749,29 +393,14 @@ def textures(body, points, normals, faces, uv, arm, fringe, original):
     jacket &= ~((arm[faces] != 0).all(axis=1) & (centers[:,2] < .564))
     band &= (arm[faces] == 1).all(axis=1)
     gear &= (arm[faces] == 0).all(axis=1)
-    bands, _, _ = classify(positions, base[covered])
-    repaired = base[covered]
-    new_normal = normal[covered]
+    bands, cloth, _ = classify(positions, base[covered])
     new_orm = orm[covered]
-    repair_face(body, positions, directions, atlas[covered,7], atlas[covered,8:11],
-                repaired, new_normal, new_orm)
-    _, cloth, _ = classify(positions, base[covered])
     new_orm[cloth,1] = np.maximum(new_orm[cloth,1],.86)
     new_orm[cloth,2] *= .24
-    changed = (np.max(abs(repaired-base[covered]),axis=1) > .001) | cloth
-    edit_mask = np.zeros_like(covered)
-    edit_mask[covered] = changed
-    base = pad_edits(base, repaired, edit_mask, covered)
-    normal = pad_edits(normal, new_normal, edit_mask, covered)
-    orm = pad_edits(orm, new_orm, edit_mask, covered)
-    # Store a lighter version and cancel its exposure with the default
-    # material factor. The game replaces that factor for the red outfit.
-    jacket_base = base.copy()
-    rgb = base[:, :, :3]
-    linear = np.where(rgb <= .04045, rgb/12.92, ((rgb+.055)/1.055)**2.4)
-    linear = np.minimum(1, linear/JACKET_FACTOR)
-    jacket_base[:, :, :3] = np.where(linear <= .0031308, linear*12.92,
-                                    1.055*linear**(1/2.4)-.055)
+    cloth_mask = np.zeros_like(covered)
+    cloth_mask[covered] = cloth
+    orm = pad_edits(orm, new_orm, cloth_mask, covered)
+    jacket_base = lighten(base)
     emission = np.zeros_like(base)
     emission[:,:,3] = 1
     gold = base[covered, :3][bands]
@@ -790,6 +419,34 @@ def textures(body, points, normals, faces, uv, arm, fringe, original):
     ]
     return images, band, jacket, gear
 
+def lighten(base):
+    """A lighter color map whose exposure the jacket materials' factor cancels.
+
+    The game replaces that factor to dye every jacket material for the red outfit."""
+    lighter = base.copy()
+    rgb = base[:, :, :3]
+    linear = np.where(rgb <= .04045, rgb/12.92, ((rgb+.055)/1.055)**2.4)
+    linear = np.minimum(1, linear/JACKET_FACTOR)
+    lighter[:, :, :3] = np.where(linear <= .0031308, linear*12.92, 1.055*linear**(1/2.4)-.055)
+    return lighter
+
+
+def jacket_material(label, color, orm, normal):
+    atlas = TextureAtlas.__new__(TextureAtlas)
+    atlas.images = (color, orm, normal)
+    material = atlas.make_material(label, 0)
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    socket = nodes.get("Principled BSDF").inputs["Base Color"]
+    texture = socket.links[0].from_socket
+    multiply = nodes.new("ShaderNodeMix")
+    multiply.data_type = "RGBA"
+    multiply.blend_type = "MULTIPLY"
+    multiply.inputs[0].default_value = 1
+    multiply.inputs[7].default_value = (JACKET_FACTOR,)*3 + (1,)
+    links.new(texture, multiply.inputs[6])
+    links.new(multiply.outputs[2], socket)
+    return material
+
 
 def materials(images):
     base, jacket, normal, orm, emission = images
@@ -803,19 +460,7 @@ def materials(images):
     shader = nodes.get("Principled BSDF")
     links.new(glow.outputs["Color"], shader.inputs["Emission Color"])
     shader.inputs["Emission Strength"].default_value = .28
-    atlas.images = (jacket, orm, normal)
-    jacket_material = atlas.make_material("jacket", 0)
-    nodes, links = jacket_material.node_tree.nodes, jacket_material.node_tree.links
-    color = nodes.get("Principled BSDF").inputs["Base Color"]
-    texture = color.links[0].from_socket
-    multiply = nodes.new("ShaderNodeMix")
-    multiply.data_type = "RGBA"
-    multiply.blend_type = "MULTIPLY"
-    multiply.inputs[0].default_value = 1
-    multiply.inputs[7].default_value = (JACKET_FACTOR,)*3 + (1,)
-    links.new(texture, multiply.inputs[6])
-    links.new(multiply.outputs[2], color)
-    return body_material, jacket_material, bracer_material
+    return body_material, jacket_material("jacket", jacket, orm, normal), bracer_material
 
 
 def split_bracer(body, mask, jacket, material_set):
@@ -1085,21 +730,20 @@ def build():
     bpy.context.preferences.view.language = "en_US"
     root = new_asset("Hero")
     body = load_mesh()
-    original, _, faces, uv = geometry(body)
-    scale = HEIGHT/np.ptp(original[:,2])
-    fringe = reshape_head(body, original, faces, uv)
-    points, normals, faces, uv = geometry(body)
+    imported, maps = source_maps(body)
+    remove_head(body)
+    points, _, faces, uv = geometry(body)
     arm = arm_components(body, points)
-    images, band, jacket, gear_faces = textures(body, points, normals, faces, uv, arm, fringe, original)
+    images, band, jacket, gear_faces = textures(body, imported, maps, points, faces, uv, arm)
+    head = load_head(TRIANGLES-len(faces))
+    head_material(*head)
+    head = head[0]
     # Put the origin between the centers of the soles.
     sole = points[points[:, 2] < .024]
     left, right = sole[sole[:, 0] > 0], sole[sole[:, 0] < 0]
     centers = [(foot.min(axis=0)+foot.max(axis=0))*.5 for foot in (left,right)]
     origin = np.mean(centers,axis=0)
     origin[2] = points[:, 2].min()
-
-    def transform(point):
-        return (point-origin)*scale
 
     # Transfer the satchel/strap classification before splitting the cuff.
     counts = np.bincount(faces.ravel(), minlength=len(points))
@@ -1111,7 +755,15 @@ def build():
     arms = body.data.attributes.new("Sleeve region", "INT", "POINT")
     arms.data.foreach_set("value", arm.astype(np.int32))
     bracer = split_bracer(body, band, jacket, materials(images))
+    activate(body)
+    head.select_set(True)
+    bpy.ops.object.join()
     positions = np.array([v.co[:] for v in body.data.vertices])
+    scale = HEIGHT/np.ptp(positions[:,2])
+
+    def transform(point):
+        return (point-origin)*scale
+
     gear = [value.value for value in body.data.attributes["Upper body gear"].data]
     cuff = [value.value for value in body.data.attributes["Cuff seam"].data]
     arm = [value.value for value in body.data.attributes["Sleeve region"].data]
