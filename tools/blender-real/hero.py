@@ -1,632 +1,656 @@
-"""Build Xiao Le on the MPFB game-engine rig; run from Blender 5.2 with MPFB 2.0.18."""
+"""Build the Tripo xiaole mesh, corrected textures and game rig in Blender."""
 import math
 from pathlib import Path
-import random
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import addon_utils
 import bpy
-import numpy as np
+from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
-from mathutils.kdtree import KDTree
+from mathutils.bvhtree import BVHTree
+import numpy as np
 
-from common import (ROOT, TAU, TextureAtlas, activate, bone_parent, clip, cord, empty,
-                    export, merge, mesh_object, new_asset, rounded, simplify, skin, smooth_path, sphere,
-                    studio, surface, sweep)
-from cloth_finish import bake_clothes
-from hair import haircut
-from skin_finish import apply_skin, finish_eyes
-from makehuman_assets import ASSETS, EYES, TEETH
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import (ART, ROOT, TextureAtlas, activate, bone_parent, clip, empty,
+                    export, new_asset, rig_object, studio)
+
+SIZE = 2048
+HEIGHT = 1.22
+JACKET_FACTOR = .20
+WRIST = np.array((.149, -.027, .479))
+FOREARM = np.array((-.12, .39, .913))
+FOREARM /= np.linalg.norm(FOREARM)
 
 
-def fit_child_hands(body,rig):
-    wrists={}
-    for side in "lr":
-        hand=rig.data.bones[f"hand_{side}"]
-        forearm=rig.data.bones[f"lowerarm_{side}"]
-        wrist=hand.head_local.copy()
-        along=(wrist-forearm.head_local).normalized().lerp(
-            (hand.tail_local-wrist).normalized(),.67).normalized()
-        wrists[side]=(wrist,along)
-    for vertex in body.data.vertices:
-        co=vertex.co
-        if abs(co.x)<.20 or co.z>.87:
+def smooth(a, b, value):
+    t = np.clip((value-a)/(b-a), 0, 1)
+    return t*t*(3-2*t)
+
+
+def read_pixels(image):
+    values = np.empty(image.size[0]*image.size[1]*4, dtype=np.float32)
+    image.pixels.foreach_get(values)
+    return values.reshape(image.size[1], image.size[0], 4)
+
+
+def sample(image, x, y):
+    """Sample pixel-center coordinates with bilinear filtering."""
+    x = np.clip(x, 0, image.shape[1]-1)
+    y = np.clip(y, 0, image.shape[0]-1)
+    ix, iy = x.astype(int), y.astype(int)
+    fx, fy = (x-ix)[..., None], (y-iy)[..., None]
+    jx, jy = np.minimum(ix+1, image.shape[1]-1), np.minimum(iy+1, image.shape[0]-1)
+    return (image[iy, ix]*(1-fx) + image[iy, jx]*fx)*(1-fy) + (
+        image[jy, ix]*(1-fx) + image[jy, jx]*fx)*fy
+
+
+def load_mesh():
+    bpy.ops.import_scene.gltf(filepath=str(ART/"tripo"/"xiaole-raw.glb"), merge_vertices=True)
+    body, = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    body.name = "Xiaole"
+    activate(body)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return body
+
+
+def geometry(body):
+    mesh = body.data
+    points = np.array([v.co[:] for v in mesh.vertices], dtype=np.float32)
+    normals = np.array([v.normal[:] for v in mesh.vertices], dtype=np.float32)
+    faces = np.array([p.vertices[:] for p in mesh.polygons])
+    uv = np.array([d.uv[:] for d in mesh.uv_layers.active.data], dtype=np.float32)
+    loops = np.array([p.loop_indices[:] for p in mesh.polygons])
+    return points, normals, faces, uv[loops]
+
+
+def fringe_island(body, points, faces, uv):
+    """Find the UV chart containing the overhanging fringe in the Tripo head."""
+    tree = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
+    _, _, seed, _ = tree.ray_cast((.0136,-1,.9351), (0,1,0))
+    assert seed is not None
+    corners = np.round(uv, 6)
+    by_uv = {}
+    for index in np.flatnonzero(points[faces,2].min(axis=1) > .885):
+        for corner in corners[index]:
+            by_uv.setdefault(tuple(corner), set()).add(index)
+    selected = {seed}
+    pending = [seed]
+    while pending:
+        index = pending.pop()
+        for corner in corners[index]:
+            nearby = by_uv.get(tuple(corner), set()) - selected
+            selected.update(nearby)
+            pending.extend(nearby)
+    result = np.zeros(len(faces), dtype=bool)
+    result[list(selected)] = True
+    return result
+
+
+def atlas_surface(points, normals, faces, uv, fringe):
+    """Rasterize the original UV triangles to recover surface position and facing."""
+    atlas = np.zeros((SIZE, SIZE, 8), dtype=np.float32)
+    for face, triangle, hair in zip(faces, uv*SIZE-.5, fringe):
+        low = np.maximum(0, np.ceil(triangle.min(axis=0)).astype(int))
+        high = np.minimum(SIZE-1, np.floor(triangle.max(axis=0)).astype(int))
+        if np.any(high < low):
             continue
-        wrist,along=wrists["l" if co.x>0 else "r"]
-        forward=(co-wrist).dot(along)
-        influence=min(1,max(0,(forward+.003)/.025))
-        scale=1-.21*influence*influence*(3-2*influence)
-        co[:]=wrist+(co-wrist)*scale
-    activate(rig)
+        a, b, c = triangle
+        ab, ac = b-a, c-a
+        determinant = ab[0]*ac[1]-ab[1]*ac[0]
+        if abs(determinant) < 1e-7:
+            continue
+        y, x = np.ogrid[low[1]:high[1]+1, low[0]:high[0]+1]
+        dx, dy = x-a[0], y-a[1]
+        u = (dx*ac[1]-dy*ac[0])/determinant
+        v = (ab[0]*dy-ab[1]*dx)/determinant
+        hit = (u >= -1e-5) & (v >= -1e-5) & (u+v <= 1.00001)
+        if hit.any():
+            w = np.column_stack((1-u[hit]-v[hit], u[hit], v[hit]))
+            region = atlas[low[1]:high[1]+1, low[0]:high[0]+1]
+            region[hit, :3] = w @ points[face]
+            region[hit, 3:6] = w @ normals[face]
+            region[hit, 6] = 1
+            region[hit, 7] = hair
+    return atlas
+
+
+def source_maps(body):
+    imported = body.data.materials[0]
+    maps = {}
+    for node in imported.node_tree.nodes:
+        if node.type == "TEX_IMAGE":
+            image = node.image
+            role = image.name.rsplit("_", 1)[-1]
+            pixels = read_pixels(image)
+            # Area downsampling preserves the weave and avoids high-frequency aliasing.
+            maps[role] = pixels.reshape(SIZE, 2, SIZE, 2, 4).mean(axis=(1, 3))
+    return imported, maps
+
+
+def bake_ao(body, material):
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 12
+    scene.render.bake.target = "IMAGE_TEXTURES"
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    output = next(node for node in nodes if node.type == "OUTPUT_MATERIAL")
+    original = output.inputs["Surface"].links[0].from_socket
+    ao = nodes.new("ShaderNodeAmbientOcclusion")
+    ao.inputs["Distance"].default_value = .075
+    ao.samples = 12
+    emission = nodes.new("ShaderNodeEmission")
+    links.new(ao.outputs["AO"], emission.inputs["Color"])
+    links.new(emission.outputs[0], output.inputs["Surface"])
+    target = nodes.new("ShaderNodeTexImage")
+    image = bpy.data.images.new("Xiaole AO bake", SIZE, SIZE, alpha=True, float_buffer=True)
+    image.colorspace_settings.name = "Non-Color"
+    target.image = image
+    nodes.active = target
+    activate(body)
+    bpy.ops.object.bake(type="EMIT", margin=8)
+    pixels = read_pixels(image)
+    links.new(original, output.inputs["Surface"])
+    for node in (ao, emission, target):
+        nodes.remove(node)
+    bpy.data.images.remove(image)
+    return pixels
+
+
+# Landmarks in the orthographic model inspection (700 px, 0.38 m across)
+# and the 1024×1536 concept. The residual warp compensates for shape differences
+# after the camera fit, especially the height of each eye and the smile.
+LANDMARKS = (
+    ((335,270), (475,155)), ((423,273), (549,166)),
+    ((353,273), (491,159)), ((403,275), (535,166)),
+    ((316,271), (456,153)), ((445,273), (567,169)),
+    ((325,241), (463,140)), ((433,245), (552,150)),
+    ((383,311), (511,195)), ((366,324), (495,202)), ((395,324), (529,205)),
+    ((337,353), (475,219)), ((416,353), (548,225)), ((377,356), (512,230)),
+    ((374,427), (506,266)), ((258,309), (409,187)), ((501,328), (579,206)),
+    ((296,352), (433,207)), ((462,365), (565,226)), ((375,219), (510,138)),
+    ((341,425), (473,254)), ((422,419), (538,251)), ((375,478), (499,305)),
+    ((306,234), (435,153)), ((454,220), (566,135)),
+)
+
+
+def rbf(a, b):
+    delta = a[:, None, :] - b[None, :, :]
+    square = (delta*delta).sum(axis=2)
+    return square*np.log(np.maximum(square, 1e-12))
+
+
+def projection(body, positions):
+    scene = bpy.context.scene
+    tree = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
+    model = []
+    for (x, y), _ in LANDMARKS:
+        origin = ((x-350)*.38/700, -1, .87+(350-y)*.38/700)
+        hit, _, _, _ = tree.ray_cast(origin, (0, 1, 0))
+        if hit is None:
+            raise ValueError(f"Projection landmark missed the head at {(x, y)}")
+        model.append(tuple(hit))
+    source = np.array([target for _, target in LANDMARKS], dtype=float)
+    # Fit an orthographic camera, including yaw, pitch and roll, against landmarks.
+    model = np.array(model)
+    center = model.mean(axis=0)
+    target = source-source.mean(axis=0)
+    orientation = np.linalg.lstsq(model-center, target, rcond=None)[0]
+    u, singular, v = np.linalg.svd(orientation, full_matrices=False)
+    right, down = (u @ v).T
+    scale = singular.mean()
+    forward = np.cross(down, right)
+    camera = bpy.data.objects.new("Concept face projection", bpy.data.cameras.new("Concept face projection"))
+    scene.collection.objects.link(camera)
+    camera.data.type = "ORTHO"
+    camera.data.ortho_scale = 1536/scale
+    camera.data.shift_x = (.5-source[:, 0].mean()/1024)*1024/1536
+    camera.data.shift_y = source[:, 1].mean()/1536-.5
+    camera.location = Vector(center+forward*3)
+    camera.rotation_euler = Matrix(np.stack((right, -down, forward), axis=1)).to_euler()
+    camera.hide_render = True
+    scene.render.resolution_x, scene.render.resolution_y = 1024, 1536
+    bpy.context.view_layer.update()
+    screen = np.array([world_to_camera_view(scene, camera, Vector(p))[:2] for p in model])
+    projected = np.column_stack((screen[:, 0]*1024, (1-screen[:, 1])*1536))
+    origin = projected.mean(axis=0)
+    controls = (projected-origin)/100
+    linear = np.column_stack((np.ones(len(controls)), controls))
+    system = np.block([[rbf(controls, controls)+np.eye(len(controls))*.00015, linear],
+                       [linear.T, np.zeros((3, 3))]])
+    correction = np.linalg.solve(system, np.vstack((source-projected, np.zeros((3, 2)))))
+    # Orthographic projection is affine, so evaluate its Blender camera transform in bulk.
+    center_uv = world_to_camera_view(scene, camera, Vector(center))
+    eye = np.array([center_uv.x*1024, (1-center_uv.y)*1536])
+    screen_points = eye + scale*((positions-center) @ np.stack((right, down), axis=1))
+    for start in range(0, len(screen_points), 24000):
+        batch = screen_points[start:start+24000]
+        coordinates = (batch-origin)/100
+        design = np.column_stack((rbf(coordinates, controls), np.ones(len(batch)), coordinates))
+        batch += design @ correction
+    return screen_points, forward
+
+
+def polygon_margin(x, y, outline):
+    """Positive distance inside the reference skin silhouette, negative outside."""
+    inside = np.zeros(len(x), dtype=bool)
+    distance = np.full(len(x), np.inf)
+    for (ax, ay), (bx, by) in zip(outline, outline[1:]+outline[:1]):
+        if ay != by:
+            inside ^= ((y > ay) != (y > by)) & (x < ax+(bx-ax)*(y-ay)/(by-ay))
+        dx, dy = bx-ax, by-ay
+        t = np.clip(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy), 0, 1)
+        distance = np.minimum(distance, (x-ax-t*dx)**2+(y-ay-t*dy)**2)
+    return np.sqrt(distance)*np.where(inside, 1, -1)
+
+
+def fringe_height(screen_x):
+    return np.interp(screen_x, [270,285,308,329,350,373,398,422,446,465,481,494],
+                     [302,261,231,226,221,210,201,193,193,214,267,309])
+
+
+def repair_face(body, positions, normals, fringe, base, normal, orm):
+    x, y, z = positions.T
+    red, green, blue = base[:, :3].T
+    px, py = 350+x*700/.38, 350+(.87-z)*700/.38
+    # Keep the unambiguous original hair color. The lower face and jaw need a
+    # geometric mask too: the gray blotches there have no skin chroma.
+    warm = smooth(.12,.29,red)*smooth(.047,.15,red-blue)*smooth(.012,.07,red-green)
+    neckline = np.interp(px, [240,275,300,327,350,375,399,425,454,487,516],
+                        [348,375,434,451,472,494,481,443,394,377,343])
+    head = smooth(neckline+3,neckline-9,py)
+    side = smooth(.072,.023,y)
+    chin = smooth(343,377,py)*smooth(238,283,px)*smooth(517,470,px)
+    # Restore the lower ear on each side. Use the profile instead of color
+    # there, since the Tripo texture carries a dark streak across the earlobes.
+    profile = 350+y*700/.38
+    left_ear = (smooth(343,365,profile)*smooth(442,418,profile)
+                *smooth(302,327,py)*smooth(420,389,py)*smooth(.059,.072,x))
+    right_ear = (smooth(365,384,profile)*smooth(441,419,profile)
+                 *smooth(297,322,py)*smooth(404,366,py)*smooth(.059,.074,-x))
+    hairline = fringe_height(px)
+    inner = (smooth(hairline+1,hairline+14,py)*smooth(267,299,px)
+             *smooth(495,463,px)*smooth(.022,-.043,y))
+    repair = np.maximum.reduce((chin*side, left_ear, right_ear, inner))
+    # The original texture paints skin over the end of this outer hair mesh.
+    # Extend the neighboring hair color across the strand so the face visible
+    # immediately behind it receives the photo projection without a false scar.
+    stray = fringe*smooth(295,271,py)*smooth(.009,-.028,y)
+    tone = np.array([.137,.090,.056])
+    strands = .009*np.sin(1450*(x+.78*z)) + .014*np.cos(257*(x+.72*z))
+    hair = tone + strands[:,None]
+    tint = stray*smooth(.115,.30,red)*smooth(.024,.091,red-blue)
+    base[:,:3] += (hair-base[:,:3])*tint[:,None]
+    skin = np.maximum(warm*smooth(504,471,py), repair)*head*(1-stray)
+    use = (z > .77) & (z < .956) & (skin > .002)
+    coords, forward = projection(body, positions[use])
+    sx, sy = coords.T
+    image = bpy.data.images.load(str(ART/"tasks"/"A-hero.png"), check_existing=True)
+    reference = sample(read_pixels(image), sx, image.size[1]-1-sy)[:, :3]
+    outline = [(398,159),(413,163),(425,144),(441,152),(453,144),(471,132),
+               (489,140),(518,120),(539,116),(557,109),(569,126),(577,147),
+               (574,177),(584,180),(592,197),(590,217),(578,236),(567,237),
+               (549,254),(527,268),(519,299),(514,328),(483,324),(426,303),
+               (438,278),(435,252),(418,232),(401,221),(389,205),(386,174)]
+    silhouette = polygon_margin(sx, sy, outline)
+    facing = normals[use] @ forward
+    xx, yy, zz = positions[use].T
+    frontal = smooth(.071,.043,abs(xx-.012))*smooth(.016,-.062,yy)
+    transfer = np.maximum(frontal, smooth(.14,.84,facing))*smooth(1,19,silhouette)
+    # Ignore any reference fringe entering the forehead mask. Keep dark
+    # painted details within the eye, nostril and lip band.
+    fringe = smooth(126,154,sy)
+    transfer *= np.maximum(fringe, smooth(.25,.60,reference[:,0]))
+    transfer *= smooth(328,291,sy)
+    forehead = smooth(245,215,py[use])
+    transfer *= 1-.94*forehead
+
+    # Use the painted expression on the front, with a gradual falloff towards
+    # the ears. Restore the sides from a continuous skin tone, without cloning
+    # shadow or hair from the single reference view.
+    warmth = (.025*np.sin(xx*39+zz*26) + .012*np.cos(yy*73-zz*52)
+              + .013*np.sin(xx*67+yy*31+zz*29))
+    cheek = np.exp(-((abs(xx-.009)-.044)/.027)**2-((zz-.862)/.028)**2)
+    clean = np.array([.827,.599,.445]) + warmth[:, None]
+    clean += cheek[:, None]*np.array([.031,-.014,-.013])
+    # The concept is lit from above. A slight lift in the shadows keeps the
+    # neck usable under a second lighting pass in the game.
+    jaw_shade = smooth(233,266,sy)*smooth(.04,.16,reference[:,0]-reference[:,2])
+    shadow = jaw_shade*smooth(.74,.37,reference[:,0])*.36
+    reference = reference*(1-shadow[:,None])+clean*shadow[:,None]
+    corrected = clean*(1-transfer[:, None]) + reference*transfer[:, None]
+    skin_alpha = skin[use, None]
+    base[use, :3] += (corrected-base[use, :3])*skin_alpha
+    normal[use, :3] += (np.array([.5,.5,1])-normal[use, :3])*(.99*skin_alpha)
+    orm[use, 1] += (.70-orm[use, 1])*skin[use]
+    orm[use, 2] *= 1-skin[use]
+
+
+def classify(points, color):
+    x, y, z = points.T
+    red, green, blue = color[:, :3].T
+    band_axis = (points-WRIST) @ FOREARM
+    # The two falloffs follow the rolled rims and are tilted with the wrist.
+    band = ((x > .118) & (y > -.083) & (band_axis > -.010) & (band_axis < .043)
+            & (z < .555) & (z > .464))
+    skin = (red > .51) & (red-green > .16) & (green-blue < .24)
+    gold = (green-blue > .075) & (red-green < .18)
+    band &= gold | ~skin | ((band_axis > .000) & (band_axis < .034))
+
+    front = y < -.034
+    # The bag and diagonal strap are in front of the torso. The narrow center
+    # opening belongs to the shirt, even where the lighting makes it dark.
+    bag = (x < -.025) & (x > -.151) & (y < -.049) & (z < .568) & (z > .456)
+    strap_center = np.interp(z, [.49,.56,.61,.67,.73,.79], [-.102,-.046,-.020,.015,.046,.080])
+    leather = (red-blue > .101) & (red-green > .034)
+    strap = front & (z > .50) & (z < .807) & (abs(x-strap_center) < .038) & leather
+    shirt_left = np.interp(z, [.50,.59,.68,.74,.80], [.032,.029,.026,.027,-.004])
+    shirt_right = np.interp(z, [.50,.60,.682,.735,.80], [.061,.056,.044,.052,.053])
+    shirt = front & (x > shirt_left) & (x < shirt_right) & (z > .506) & (z < .811)
+    linen = (red > .28) & (red-blue > .073) & (green-blue > .026)
+    shirt |= front & linen & (abs(x-.042) < .035) & (z > .505) & (z < .813)
+    waist = front & (z < .520) & (x > .020) & (x < .067)
+    sleeve = np.clip((abs(x)-.077)*11,0,1)
+    hem = .488+sleeve*.042+np.where((x < 0) & (abs(x)>.106),.026*sleeve,0)
+    arm = (abs(x) > .109) & (z < .607) & skin
+    collar = .793 + .020*smooth(-.023,.041,y)
+    jacket = (z > hem) & (z < collar) & ~bag & ~strap & ~shirt & ~waist & ~arm & ~band
+    return band, jacket, bag | strap
+
+
+def pad_edits(original, modified, mask, covered):
+    """Extend the changed texels across UV island padding for mip filtering."""
+    canvas = original.copy()
+    canvas[covered] = modified
+    pending = mask.copy()
+    blocked = covered.copy()
+    for _ in range(6):
+        spread = np.zeros_like(pending)
+        for axis, shift in ((0,1),(0,-1),(1,1),(1,-1)):
+            fill = np.roll(pending,shift,axis) & ~blocked & ~spread
+            if axis == 0:
+                fill[0 if shift == 1 else -1] = False
+            else:
+                fill[:, 0 if shift == 1 else -1] = False
+            if fill.any():
+                yy, xx = np.where(fill)
+                canvas[yy, xx] = canvas[yy-(shift if axis == 0 else 0), xx-(shift if axis == 1 else 0)]
+            spread |= fill
+        blocked |= spread
+        pending = spread
+    return canvas
+
+
+def textures(body, points, normals, faces, uv, arm):
+    imported, maps = source_maps(body)
+    fringe = fringe_island(body, points, faces, uv)
+    atlas = atlas_surface(points, normals, faces, uv, fringe)
+    covered = atlas[:,:,6] != 0
+    positions = atlas[covered, :3]
+    directions = atlas[covered, 3:6]
+    base, normal, orm = (maps[key] for key in ("basecolor","normal","rm"))
+    ao = bake_ao(body, imported)
+    orm[:,:,0] = np.where(ao[:,:,3] > .5, .42+.58*ao[:,:,0], 1)
+    # Identify the sleeve, bag, and bracer on the original color atlas.
+    face_uv = uv.mean(axis=1)*SIZE-.5
+    centers = points[faces].mean(axis=1)
+    band, jacket, gear = classify(centers, sample(base,*face_uv.T))
+    jacket &= ~((arm[faces] != 0).all(axis=1) & (centers[:,2] < .564))
+    band &= (arm[faces] == 1).all(axis=1)
+    gear &= (arm[faces] == 0).all(axis=1)
+    bands, _, _ = classify(positions, base[covered])
+    repaired = base[covered]
+    new_normal = normal[covered]
+    new_orm = orm[covered]
+    repair_face(body, positions, directions, atlas[covered,7], repaired, new_normal, new_orm)
+    changed = np.max(abs(repaired-base[covered]),axis=1) > .001
+    edit_mask = np.zeros_like(covered)
+    edit_mask[covered] = changed
+    base = pad_edits(base, repaired, edit_mask, covered)
+    normal = pad_edits(normal, new_normal, edit_mask, covered)
+    orm = pad_edits(orm, new_orm, edit_mask, covered)
+    # Store a lighter version and cancel its exposure with the default
+    # material factor. The game replaces that factor for the red outfit.
+    jacket_base = base.copy()
+    rgb = base[:, :, :3]
+    linear = np.where(rgb <= .04045, rgb/12.92, ((rgb+.055)/1.055)**2.4)
+    linear = np.minimum(1, linear/JACKET_FACTOR)
+    jacket_base[:, :, :3] = np.where(linear <= .0031308, linear*12.92,
+                                    1.055*linear**(1/2.4)-.055)
+    emission = np.zeros_like(base)
+    emission[:,:,3] = 1
+    gold = base[covered, :3][bands]
+    groove = smooth(.22,.53,gold[:, 0])*(1-.70*smooth(.52,.79,gold[:, 0]))
+    radiance = (groove[:, None]*np.array([.95,.53,.10]) + gold*.13)
+    mask = np.zeros_like(covered)
+    mask[covered] = bands
+    emission[mask, :3] = radiance
+    emission = pad_edits(emission, emission[covered], mask, covered)
+    images = [
+        TextureAtlas.pack_image("Xiaole Base Color", base, "sRGB"),
+        TextureAtlas.pack_image("Xiaole Jacket Color", jacket_base, "sRGB"),
+        TextureAtlas.pack_image("Xiaole Normal", normal, "Non-Color"),
+        TextureAtlas.pack_image("Xiaole ORM", orm, "Non-Color"),
+        TextureAtlas.pack_image("Bracer Gold Engraving", emission, "sRGB"),
+    ]
+    return images, band, jacket, gear
+
+
+def materials(images):
+    base, jacket, normal, orm, emission = images
+    atlas = TextureAtlas.__new__(TextureAtlas)
+    atlas.images = (base, orm, normal)
+    body_material = atlas.make_material("Xiaole", 0)
+    bracer_material = atlas.make_material("glow", 0)
+    nodes, links = bracer_material.node_tree.nodes, bracer_material.node_tree.links
+    glow = nodes.new("ShaderNodeTexImage")
+    glow.image = emission
+    shader = nodes.get("Principled BSDF")
+    links.new(glow.outputs["Color"], shader.inputs["Emission Color"])
+    shader.inputs["Emission Strength"].default_value = .28
+    atlas.images = (jacket, orm, normal)
+    jacket_material = atlas.make_material("jacket", 0)
+    nodes, links = jacket_material.node_tree.nodes, jacket_material.node_tree.links
+    color = nodes.get("Principled BSDF").inputs["Base Color"]
+    texture = color.links[0].from_socket
+    multiply = nodes.new("ShaderNodeMix")
+    multiply.data_type = "RGBA"
+    multiply.blend_type = "MULTIPLY"
+    multiply.inputs[0].default_value = 1
+    multiply.inputs[7].default_value = (JACKET_FACTOR,)*3 + (1,)
+    links.new(texture, multiply.inputs[6])
+    links.new(multiply.outputs[2], color)
+    return body_material, jacket_material, bracer_material
+
+
+def split_bracer(body, mask, jacket, material_set):
+    body.data.materials.clear()
+    for material in material_set:
+        body.data.materials.append(material)
+    for poly in body.data.polygons:
+        poly.material_index = 2 if mask[poly.index] else int(jacket[poly.index])
+    activate(body)
+    body.active_material_index = 2
     bpy.ops.object.mode_set(mode="EDIT")
-    for side,(wrist,_) in wrists.items():
-        hand=rig.data.edit_bones[f"hand_{side}"]
-        bones=[hand,*hand.children_recursive]
-        transforms=[(bone,wrist+(bone.head-wrist)*.79,wrist+(bone.tail-wrist)*.79)
-                    for bone in bones]
-        for bone,head,tail in transforms:
-            bone.head,bone.tail=head,tail
+    bpy.ops.mesh.select_mode(type="FACE")
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bpy.ops.object.material_slot_select()
+    bpy.ops.mesh.separate(type="SELECTED")
     bpy.ops.object.mode_set(mode="OBJECT")
-    rig.update_tag(refresh={"DATA"})
-    bpy.context.scene.frame_set(0)
+    bracer, = [obj for obj in bpy.context.selected_objects if obj != body]
+    bracer.name = "Bracer"
+    return bracer
 
 
-def child_head_shape(body,rig):
-    """Enlarge the cranium towards a child's proportions, keeping the scalp height."""
-    def adjust(v):
-        if v.z<.970:
-            return v
-        t=min(1,(v.z-.970)/.048)
-        w=t*t*(3-2*t)
-        return Vector((v.x*(1+.056*w),-.034+(v.y+.034)*(1+.033*w),
-                       v.z+(v.z-1.218)*.055*w))
+def vertex_graph(body, points):
+    """Treat matching vertices on either side of a UV seam as one point."""
+    vertices, equivalent = np.unique(np.round(points, 5), axis=0, return_inverse=True)
+    edges = equivalent[np.array([edge.vertices[:] for edge in body.data.edges])]
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    return vertices, equivalent, edges
 
-    bpy.context.view_layer.update()
-    for obj in [body,*[o for o in rig.children if o.parent_type=="BONE" and o.parent_bone=="head"]]:
-        if obj.type!="MESH":
-            continue
-        matrix=obj.matrix_world.copy()
-        inverse=matrix.inverted()
-        keyset=obj.data.shape_keys
-        if keyset:
-            for key in keyset.key_blocks:
-                for vertex in key.data:
-                    vertex.co=inverse@adjust(matrix@vertex.co)
-            for vertex,base in zip(obj.data.vertices,keyset.key_blocks[0].data):
-                vertex.co=base.co
+
+def neighbor_indices(edges, count):
+    a, b = np.concatenate((edges[:,0],edges[:,1])), np.concatenate((edges[:,1],edges[:,0]))
+    degrees = np.bincount(a, minlength=count)
+    return a, b, np.maximum(1,degrees)
+
+
+def arm_components(body, points):
+    """Identify the hands and free sleeves by connectivity, even next to cargo pockets."""
+    vertices, equivalent, edges = vertex_graph(body, points)
+    neighbors = [set() for _ in vertices]
+    for a, b in edges:
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+
+    regions = np.zeros(len(vertices), dtype=np.int8)
+    for sign, height in ((1,.566), (-1,.590)):
+        palm = np.array((sign*.150,-.039,.423))
+        seed = np.argmin(np.linalg.norm(vertices-palm, axis=1))
+        available = set(np.flatnonzero(vertices[:,2] < height))
+        available.remove(seed)
+        queue = [seed]
+        while queue:
+            vertex = queue.pop()
+            regions[vertex] = sign
+            adjacent = available & neighbors[vertex]
+            available.difference_update(adjacent)
+            queue.extend(adjacent)
+        assert 400 < np.count_nonzero(regions == sign) < 1700, "Sleeve is fused below the split height"
+    return regions[equivalent]
+
+
+def skeleton(root, transform):
+    bones = [
+        ("pelvis", (0,.018,.449), (0,.017,.468), None),
+        ("spine_01", (0,.017,.468), (0,.024,.621), "pelvis"),
+        ("spine_03", (0,.024,.621), (.006,.019,.770), "spine_01"),
+        ("head", (.006,.008,.790), (.014,-.003,.967), "spine_03"),
+    ]
+    joints = {
+        "l": ((.087,.041,.742),(.140,.025,.610),WRIST,(.141,-.047,.414),
+              (.048,.034,.471),(.072,.026,.258),(.078,.035,.076),(.103,-.067,.027)),
+        "r": ((-.087,-.004,.738),(-.134,-.021,.609),(-.151,-.054,.475),(-.152,-.049,.414),
+              (-.049,.018,.473),(-.087,-.014,.273),(-.129,-.042,.078),(-.133,-.122,.026)),
+    }
+    for side, (shoulder, elbow, wrist, palm, hip, knee, ankle, toe) in joints.items():
+        bones.extend((
+            (f"upperarm_{side}", shoulder, elbow, "spine_03"),
+            (f"lowerarm_{side}", elbow, wrist, f"upperarm_{side}"),
+            (f"hand_{side}", wrist, palm, f"lowerarm_{side}"),
+            (f"thigh_{side}", hip, knee, "pelvis"),
+            (f"calf_{side}", knee, ankle, f"thigh_{side}"),
+            (f"foot_{side}", ankle, toe, f"calf_{side}"),
+        ))
+    return rig_object("Xiaole Skeleton", root, [(name, transform(a), transform(b), parent)
+                                                for name, a, b, parent in bones])
+
+
+def bind(body, rig, positions, gear, cuff, arm):
+    bpy.ops.object.select_all(action="DESELECT")
+    body.select_set(True)
+    rig.select_set(True)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+    names = {group.index: group.name for group in body.vertex_groups}
+    groups = {group.name: group for group in body.vertex_groups}
+    for name in rig.data.bones.keys():
+        if name not in groups:
+            groups[name] = body.vertex_groups.new(name=name)
+    vertices, equivalent, edges = vertex_graph(body, positions)
+    count = np.bincount(equivalent)
+    a, b, degrees = neighbor_indices(edges, len(vertices))
+    gear = np.bincount(equivalent, weights=gear)/count
+    for _ in range(18):
+        mean = np.bincount(a, weights=gear[b], minlength=len(vertices))/degrees
+        gear += .65*(mean-gear)
+    used = set()
+    solved = np.zeros((len(positions),len(groups)), dtype=np.float32)
+    for vertex, point, gear_weight, is_cuff, free_arm in zip(body.data.vertices, positions, gear[equivalent], cuff, arm):
+        x, y, z = point
+        side = "l" if x > 0 else "r"
+        ax = abs(x)
+        heat = {names[g.group]: g.weight for g in vertex.groups}
+        used.update(name for name, weight in heat.items() if weight > .01)
+        if vertex.groups:
+            for index in [group.group for group in vertex.groups]:
+                body.vertex_groups[index].remove([vertex.index])
+        hand = f"hand_{side}"
+        lower = f"lowerarm_{side}"
+        upper = f"upperarm_{side}"
+        forearm = point-WRIST
+        arm_limit = .566 if side == "l" else .590
+        arm_heat = heat.get(upper,0)+heat.get(lower,0)+heat.get(hand,0)
+        shoulder = smooth(.074,.135,ax)
+        heat_mix = smooth(.565,.734,z)*.77
+        sleeve = 0
+        if z >= arm_limit:
+            sleeve = ((1-heat_mix)*shoulder + heat_mix*arm_heat)*smooth(.790,.734,z)
+        if free_arm:
+            sleeve = 1.0
+            side = "l" if free_arm == 1 else "r"
+        if is_cuff:
+            weights = {"hand_l": 1.0}
+        elif z > .787:
+            head = smooth(.783,.825,z+.13*max(0,-y-.013))
+            weights = {"head": head, "spine_03": 1-head}
+        elif sleeve > .001:
+            # Anchor the cuffs and collapsed fingers. Use the heat solution at
+            # the shoulder only, where sleeve and torso actually meet.
+            if side == "l":
+                hand_weight = smooth(.089,.054,forearm @ FOREARM)
+            else:
+                hand_weight = smooth(.526,.459,z)
+            elbow = .610 if side == "l" else .609
+            forearm_weight = smooth(elbow+.053,elbow-.049,z)
+            weights = {hand: sleeve*hand_weight,
+                       lower: sleeve*(1-hand_weight)*forearm_weight,
+                       upper: sleeve*(1-hand_weight)*(1-forearm_weight),
+                       "spine_03": 1-sleeve}
         else:
-            for vertex in obj.data.vertices:
-                vertex.co=inverse@adjust(matrix@vertex.co)
-        obj.data.update()
+            hip_weight = smooth(.519,.388,z)
+            knee = .258 if side == "l" else .273
+            calf_weight = smooth(knee+.065,knee-.063,z)
+            foot_weight = smooth(.112,.063,z)
+            chest_weight = smooth(.493,.671,z)
+            spine_weight = smooth(.466,.524,z)
+            separate_legs = np.clip((.425-z)*2.2, .004, .052)
+            left = smooth(-separate_legs,separate_legs,x)
+            thigh = hip_weight*(1-foot_weight)*(1-calf_weight)
+            weights = {f"foot_{side}": hip_weight*foot_weight,
+                       f"calf_{side}": hip_weight*(1-foot_weight)*calf_weight,
+                       "thigh_l": thigh*left,
+                       "thigh_r": thigh*(1-left),
+                       "pelvis": (1-hip_weight)*(1-spine_weight),
+                       "spine_01": (1-hip_weight)*spine_weight*(1-chest_weight),
+                       "spine_03": (1-hip_weight)*chest_weight}
+        if gear_weight:
+            gear_weight = smooth(.015,.80,gear_weight)
+            weights = {name: weight*(1-gear_weight) for name, weight in weights.items()}
+            weights["spine_03"] = weights.get("spine_03",0)+gear_weight
+        total = sum(weights.values())
+        for name, weight in weights.items():
+            solved[vertex.index, groups[name].index] = weight/total
 
+    # The scanner joined the inner sleeves to the jacket below both armpits.
+    # Relax the heat weights across those bridges, keeping the wrists and the
+    # solid jacket front pinned instead of dragging the torso with the arms.
+    weights = np.column_stack([np.bincount(equivalent, weights=channel)/count for channel in solved.T])
+    x, _, z = vertices.T
+    lower = np.where(x > 0, .534, .551)
+    blend = .92*smooth(lower,lower+.027,z)*smooth(.727,.681,z)*smooth(.049,.085,abs(x))
+    for _ in range(44):
+        mean = np.column_stack([np.bincount(a, weights=channel[b], minlength=len(vertices))/degrees
+                                for channel in weights.T])
+        weights += blend[:,None]*(mean-weights)
 
-def make_human():
-    module = "bl_ext.user_default.mpfb"
-    if not addon_utils.check(module)[1] and not addon_utils.enable(module, default_set=True):
-        raise RuntimeError("Install MPFB in the Blender user extensions repository.")
-    from bl_ext.user_default.mpfb.services.humanservice import HumanService
-    from bl_ext.user_default.mpfb.services.locationservice import LocationService
-    from bl_ext.user_default.mpfb.services.targetservice import TargetService
-
-    settings = TargetService.get_default_macro_info_dict()
-    settings.update(gender=.025, age=.147, muscle=.34, weight=.48,
-                    race={"asian": 1.0, "caucasian": 0.0, "african": 0.0})
-    source = HumanService.create_human(mask_helpers=False, macro_detail_dict=settings)
-    data = Path(LocationService.get_mpfb_data())
-    targets=data/"targets"
-    def target(group,name,weight):
-        return TargetService.load_target(source,str(targets/group/(name+".target.gz")),weight=weight)
-    expression=[
-        target("expression/units/asian","mouth-corner-puller",.67),
-        target("expression/units/asian","mouth-open",.091),
-        target("expression/units/asian","mouth-upward-retraction",.045),
-    ]
-    target("forehead","forehead-scale-vert-incr",.30)
-    target("chin","chin-height-decr",.37)
-    target("chin","chin-width-decr",.19)
-    for side in "lr":
-        target("cheek",side+"-cheek-volume-incr",.63)
-        target("cheek",side+"-cheek-inner-incr",.23)
-        expression.append(target("cheek",side+"-cheek-trans-up",.39))
-        target("eyes",side+"-eye-scale-incr",.35)
-        target("eyes",side+"-eye-height1-incr",.15)
-        target("eyes",side+"-eye-corner1-up",.13)
-        target("expression/units/asian","eye-"+("left" if side=="l" else "right")+"-opened-up",.05)
-    keys=source.data.shape_keys.key_blocks
-    neutral=keys[0]
-    smile_delta=[sum(((k.data[i].co-neutral.data[i].co)*k.value for k in expression),
-                     Vector((0,0,0)))*1.067 for i in range(len(neutral.data))]
-    closed=[TargetService.load_target(source,str(targets/"expression"/"units"/"asian"/f"eye-{side}-closure.target.gz"))
-            for side in ("left","right")]
-    delta=[sum((key.data[i].co-neutral.data[i].co for key in closed),Vector((0,0,0)))*1.067
-           for i in range(len(neutral.data))]
-    eyes=HumanService.add_mhclo_asset(str(ASSETS/EYES),source,asset_type="Eyes",
-                                     subdiv_levels=0,set_up_rigging=False)
-    teeth=HumanService.add_mhclo_asset(str(ASSETS/TEETH),source,asset_type="Teeth",
-                                      subdiv_levels=0,set_up_rigging=False)
-    rig = HumanService.add_builtin_rig(source, "game_engine")
-    rig.name = "Xiao Le Skeleton"
-    activate(source)
-    bpy.context.view_layer.update()
-    bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
-    transform = Matrix.Translation((0,0,.014)) @ Matrix.Scale(1.067, 4)
-    for part in (eyes,teeth):
-        part.parent=None
-        part.data.transform(transform)
-    source.data.transform(transform)
-    rig.data.transform(transform)
-    rig.update_tag(refresh={"DATA"})
-    bpy.context.scene.frame_set(0)
-    fit_child_hands(source,rig)
-    groups = {group.name: group.index for group in source.vertex_groups}
-    group_ids = [{g.group for g in v.groups} for v in source.data.vertices]
-
-    eye_samples = {}
-    for side in "lr":
-        for group in (f"helper-{side}-eye", f"helper-{side}-eyelashes-1"):
-            eye_samples[group] = [v.co.copy() for v in source.data.vertices
-                                  if groups[group] in group_ids[v.index]]
-    import bmesh
-    bm = bmesh.new()
-    bm.from_mesh(source.data)
-    bm.verts.ensure_lookup_table()
-    hidden = []
-    for vertex in bm.verts:
-        x, y, z = vertex.co
-        neck=z>.957
-        forearm=rig.data.bones["lowerarm_l" if x>0 else "lowerarm_r"]
-        along=(vertex.co-forearm.head_local).dot((forearm.tail_local-forearm.head_local).normalized())
-        visible=neck or (abs(x)>.219 and z>.57 and along>forearm.length*.44)
-        if groups["body"] not in group_ids[vertex.index] or not visible:
-            hidden.append(vertex)
-    bmesh.ops.delete(bm, geom=hidden, context="VERTS")
-    for vertex in bm.verts:
-        x,y,z = vertex.co
-        if .95 < z < 1.031:
-            t=min(1,max(0,(z-.982)/.049))
-            width=.032+.095*t*t*(3-2*t)
-            radial = math.hypot(x,(y+.013)*.98)
-            if radial > width:
-                fraction = width/radial
-                vertex.co.x *= fraction
-                vertex.co.y = -.013+(y+.013)*fraction
-    # The right-side MPFB closure has the cleanest upper lid contour on this phenotype.
-    # Mirror that contour to keep the two eyes synchronized after mesh simplification.
-    samples=[]
-    smile_samples=[]
-    for vertex in bm.verts:
-        p=vertex.co
-        if -.051<p.x<-.008 and 1.075<p.z<1.125 and p.y<-.071 and delta[vertex.index].length>1e-7:
-            shift=delta[vertex.index]
-            samples.extend(((p.copy(),shift),(Vector((-p.x,p.y,p.z)),Vector((-shift.x,shift.y,shift.z)))))
-        if 1.022<p.z<1.108 and p.y<-.056 and smile_delta[vertex.index].length>1e-7:
-            smile_samples.append((p.copy(),smile_delta[vertex.index]))
-    bm.to_mesh(source.data)
-    bm.free()
-    source.name = "Face, neck and hands"
-    for poly in source.data.polygons:
-        poly.use_smooth = True
-    simplify(source, .66)
-    tree=KDTree(len(samples))
-    for i,(point,_) in enumerate(samples):
-        tree.insert(point,i)
-    tree.balance()
-    basis=source.shape_key_add(name="Basis",from_mix=False)
-    smile=source.shape_key_add(name="Smile",from_mix=False)
-    blink=source.shape_key_add(name="Blink",from_mix=False)
-    smile.value=1.0
-    blink.relative_key=basis
-    blink.value=0.0
-    source.active_shape_key_index=0
-    source.show_only_shape_key=False
-    for vertex,closed_vertex in zip(source.data.vertices,blink.data):
-        if not 1.083 < vertex.co.z < 1.13 or vertex.co.y>-.071:
-            continue
-        nearest=tree.find_n(vertex.co,4)
-        shift,weight=Vector((0,0,0)),0.
-        for _,i,distance in nearest:
-            factor=max(0,1-distance/.0046)**2
-            shift+=samples[i][1]*factor
-            weight+=factor
-        if weight>.001:
-            shift=shift/max(.60,weight)*1.17
-            shift.y-=max(0,-shift.z)*.060
-            closed_vertex.co=vertex.co+shift
-    smile_tree=KDTree(len(smile_samples))
-    for i,(p,_) in enumerate(smile_samples):
-        smile_tree.insert(p,i)
-    smile_tree.balance()
-    for key_vertex,closed_vertex in zip(basis.data,blink.data):
-        co=key_vertex.co.copy()
-        if not 1.022<co.z<1.108 or co.y>-.056:
-            continue
-        shift,weight=Vector((0,0,0)),0.
-        for _,i,distance in smile_tree.find_n(co,3):
-            factor=max(0,1-distance/.0042)**2
-            shift+=smile_samples[i][1]*factor
-            weight+=factor
-        if weight>.001:
-            neutral_offset=shift/max(.66,weight)
-            key_vertex.co=co-neutral_offset
-            closed_vertex.co-=neutral_offset
-    source.data.update()
-    bpy.context.view_layer.update()
-    return source, rig, eye_samples, data, eyes, teeth
-
-
-def palette():
-    return TextureAtlas("Xiao Le", [
-        ("Skin", (.77,.52,.372), .44, .0, "skin", 0),
-        ("jacket", (.162,.141,.123), .88, .0, "cloth", 0),
-        ("Oatmeal jersey", (.52,.471,.366), .9, 0, "cloth", 0),
-        ("Olive twill", (.249,.243,.171), .85, 0, "cloth", 0),
-        ("Boot leather", (.30,.214,.138), .65, 0, "leather", 0),
-        ("Rubber", (.115,.102,.086), .87, 0, "leather", 0),
-        ("Weathered canvas", (.40,.332,.219), .87, 0, "cloth", 0),
-        ("Brass stitching", (.52,.39,.22), .59, .56, "leather", 0),
-        ("Hair", (.037,.025,.018), .77, .0, "hair", 0),
-        ("Lid edge", (.535,.333,.258), .58, .0, "skin", 0),
-        ("Boot mesh", (.17,.158,.135), .86, .0, "cloth", 0),
-        ("Edge wear", (.29,.246,.195), .82, .0, "cloth", 0),
-        ("Shoulder embroidery", (.402,.311,.206), .89, 0, "cloth", 0),
-        ("Eye catchlight", (.85,.81,.73), .14, 0, "skin", .22),
-        ("Tooth ivory",(.79,.727,.608),.39,0,"skin",.135),
-        ("Ancient bronze", (.52,.33,.148), .44, .80, "bronze", 0),
-        ("glow", (1,.54,.08), .42, .16, "glow", 2.8),
-        ("Dark piping", (.138,.112,.090), .79, .0, "cloth", 0),
-    ], size=2048)
-
-
-def split_weights(vertex, start, stop, a, b):
-    t = min(1, max(0, (vertex.z-start)/(stop-start)))
-    return {a: 1-t, b: t}
-
-
-def garments(rig, a):
-    def chest_weights(v):
-        return split_weights(v, .67, .83, "spine_01", "spine_03")
-
-    levels = [
-        (.628,.116,.068,.004), (.644,.128,.073,.006), (.667,.124,.075,.008),
-        (.70,.120,.075,.010), (.75,.127,.080,.012), (.81,.136,.079,.014),
-        (.868,.139,.069,.015), (.914,.126,.061,.014), (.945,.092,.054,.007),
-        (.977,.053,.053,-.004), (.990,.047,.047,-.008),
-    ]
-
-    def torso_shape(name, material, gap, size):
-        rings = []
-        for i, (z,w,d,y) in enumerate(levels):
-            ring = []
-            for j in range(33 if gap else 32):
-                opening = gap*(1+1.1*max(0,z-.906)/.084)
-                t = opening+(TAU-2*opening)*j/32
-                chest_fold=(.06*math.sin(9*t+i*.54)+.040*math.sin(16*t-i*.86))*max(0,1-abs(z-.775)/.15)
-                fold=1+.029*math.sin(13*t+i*.8)+.045*math.sin(7*t-i*.72)+chest_fold
-                neckline=-.020*max(0,z-.914)/.076*max(0,math.cos(t)) if not gap else 0
-                tuck=-.015*max(0,.665-z)/.037 if gap else 0
-                depth=d*(.82 if not gap and z<.647 else 1)
-                ring.append((w*size*math.sin(t)*fold,y-depth*size*math.cos(t)*fold,
-                             z+neckline+tuck+.004*math.sin(3*t)+.006*math.cos(t+i*.25)))
-            rings.append(ring)
-        return skin(surface(name, rings, a[material], closed=not gap, cap=False),rig,chest_weights), rings
-
-    torso_shape("Oatmeal T-shirt", "Oatmeal jersey", 0, .90)
-    _, jacket = torso_shape("Open drill jacket", "jacket", .235, 1)
-    for edge in (0,-1):
-        points = [row[edge] for row in jacket]
-        skin(cord("Zipper tape", points,.004,a["Dark piping"],6,3),rig,chest_weights)
-        skin(cord("Brass zipper coil", [(x,y-.003,z) for x,y,z in points],.0018,
-                  a["Brass stitching"],5,3),rig,chest_weights)
-        slider = rounded("Zipper pull", (points[1][0],points[1][1]-.006,points[1][2]+.008),
-                         (.008,.004,.018),.0016,a["Brass stitching"])
-        bone_parent(slider,rig,"spine_01")
-    for edge in (1,-2):
-        points = [row[edge] for row in jacket]
-        skin(cord("Double-jacket topstitch",[(x*1.008,y-.002,z) for x,y,z in points],
-                  .0008,a["Edge wear"],5,3),rig,chest_weights)
-    for sign in (-1,1):
-        pocket = [(sign*.064,-.062,.685),(sign*.075,-.065,.709),(sign*.090,-.063,.735)]
-        skin(cord("Welt hand pocket", pocket,.0055,a["Dark piping"],7,3),rig,chest_weights)
-        skin(cord("Pocket edge", [(x+sign*.003,y-.002,z) for x,y,z in pocket],
-                  .0013,a["Weathered canvas"],5,3),rig,chest_weights)
-
-        flap=rounded("Jacket welt pocket flap",(sign*.081,-.063,.715),(.015,.013,.071),
-                     .004,a["jacket"],(0,sign*.51,sign*.19))
-        bone_parent(flap,rig,"spine_02")
-    # The hood is down, with a folded lip and an open center below the back of the neck.
-    hood = []
-    for i in range(9):
-        t = i/8
-        hood.append([(.104*(1-.23*t)*math.sin(angle),
-                      .021+(.091+.033*math.sin(math.pi*t))*math.cos(angle)+.008*t,
-                      .946-(.044+.091*math.cos(angle))*t+.013*math.cos(angle))
-                     for angle in np.linspace(-1.55,1.55,23)])
-    bone_parent(surface("Dropped double-layer hood",hood,a["jacket"],closed=False),rig,"spine_03")
-    bone_parent(cord("Raised hood binding",hood[0],.005,a["Dark piping"]),rig,"spine_03")
-    bone_parent(cord("Hood rim topstitch",[(x,y+.004,z-.007) for x,y,z in hood[0]],
-                          .0011,a["Edge wear"],5,2),rig,"spine_03")
-
-    trousers=[]
-    def pants_weights(v):
-        side="l" if v.x>=0 else "r"
-        if v.z>.564:
-            return split_weights(v,.564,.634,f"thigh_{side}","pelvis")
-        return split_weights(v,.283,.362,f"calf_{side}",f"thigh_{side}")
-
-    bone = rig.data.bones
-    for side, sign in (("l",1),("r",-1)):
-        upper, lower = f"upperarm_{side}",f"lowerarm_{side}"
-        shoulder,elbow,wrist = (bone[n].head_local.copy() for n in (upper,lower,f"hand_{side}"))
-        centerline = [(shoulder.lerp(elbow,t),w,d) for t,w,d in (
-            (-.23,.028,.030),(-.05,.041,.039),(.22,.046,.041),(.47,.046,.041),
-            (.70,.042,.036),(.86,.043,.035),(1,.040,.035))]
-        centerline += [(elbow.lerp(wrist,t),w,d) for t,w,d in (
-            (.13,.041,.037),(.24,.037,.033),(.35,.040,.033),(.43,.033,.029),
-            (.48,.035,.029),(.54,.032,.027))]
-        def sleeve_weights(v):
-            tip = max(0, min(1, .5 + (v-elbow).dot((wrist-shoulder).normalized())/.075))
-            fixed = max(0,min(.60, .68-(v-shoulder).dot((elbow-shoulder).normalized())/.08))
-            return {upper:(1-tip)*(1-fixed),lower:tip*(1-fixed),"spine_03":fixed}
-        refined=smooth_path(centerline,2)
-        def sleeve_folds(i,t):
-            p=i/(len(refined)-1)
-            elbow=.166*math.exp(-((p-.67)/.21)**2)
-            cuff=.090*math.exp(-((p-.92)/.11)**2)
-            return (.051*math.sin(4*t+i*.44)
-                    +elbow*math.sin(i*.88+2.15*t+.46*math.sin(3*t))
-                    +cuff*math.cos(i*1.39-1.40*t))
-        shell = sweep("Rolled sleeve",refined,a["jacket"],sides=32,
-                      normal=(0,1,0),ripple=sleeve_folds)
-        skin(shell,rig,sleeve_weights)
-        end=(wrist-elbow).normalized()
-        cuff= [((centerline[-1][0]+end*offset),w,d)
-               for offset,w,d in ((-.012,.034,.029),(-.007,.035,.030),(.005,.034,.030),(.010,.031,.027))]
-        cuff_mesh=sweep("Folded sleeve cuff",cuff,a["Dark piping"],24,normal=(0,1,0))
-        bone_parent(cuff_mesh,rig,lower)
-        seam_points=[shell.data.vertices[i*32+4].co.copy() for i in range(2,len(refined)-3)]
-        skin(cord("Outer sleeve seam",seam_points,.0010,a["Edge wear"],5),rig,sleeve_weights)
-        dragon_embroidery(shell,rig,sleeve_weights,shoulder.lerp(elbow,.31),sign,a)
-
-        thigh, calf, foot = (bone[n].head_local.copy() for n in (f"thigh_{side}", f"calf_{side}", f"foot_{side}"))
-        trouser = [((sign*.071,-.003,.614),.070,.071),((sign*.073,-.006,.588),.073,.076),
-                   ((sign*.081,-.009,.551),.072,.078),
-                   (thigh.lerp(calf,.31),.066,.066),(thigh.lerp(calf,.48),.059,.061),
-                   (thigh.lerp(calf,.71),.054,.051),(thigh.lerp(calf,.87),.054,.049),
-                   (calf,.053,.054),(calf.lerp(foot,.17),.055,.049),
-                   (calf.lerp(foot,.31),.047,.048),(calf.lerp(foot,.55),.046,.043),
-                   (calf.lerp(foot,.72),.047,.043),(calf.lerp(foot,.80),.040,.039),
-                   (calf.lerp(foot,.90),.048,.041),(calf.lerp(foot,.97),.033,.033),
-                   ((foot.x,foot.y,.066),.030,.033)]
-        leg=smooth_path(trouser,2)
-        def trouser_folds(i,t):
-            p=i/(len(leg)-1)
-            knee=.168*math.exp(-((p-.53)/.177)**2)
-            ankle=.227*math.exp(-((p-.89)/.12)**2)
-            fade=min(1,p*5)
-            return fade*(.06*math.cos(5*t+i*.41)+.065*math.sin(3*t-i*.38)
-                         +(knee+ankle)*math.sin(i*.98+2*t+.27*math.cos(3*t)))
-        leg_mesh=sweep("Cargo trouser leg",leg,a["Olive twill"],sides=32,
-                       ripple=trouser_folds,cap=False)
-        trousers.append(leg_mesh)
-        flat_cargo_pocket(leg_mesh,rig,side,sign,a)
-        seam = [(p[0][0]+sign*(p[1]*.80),p[0][1]-.52*p[2],p[0][2]) for p in trouser[2:]]
-        skin(cord("Trouser double seam",seam,.0018,a["Dark piping"],5,2),rig,pants_weights)
-        boots(rig,a,side,foot)
-    fit_waistband(rig,trousers,pants_weights,a["Olive twill"])
-
-
-def dragon_embroidery(shell,rig,weights,origin,sign,a):
-    designs=(
-        [(-.022,-.012),(-.027,.002),(-.010,.017),(.005,.017),(.012,.008),(.005,-.003),
-         (-.010,-.010),(-.008,-.020),(.008,-.017),(.024,-.005)],
-        [( .012,.008),(.019,.014),(.028,.013),(.023,.021),(.017,.022),(.018,.029)],
-        [(.023,.021),(.030,.024),(.034,.022),(.030,.018)],
-        [(-.004,.015),(-.008,.025),(-.014,.026),(-.017,.022)],
-        [(-.010,-.010),(-.018,-.017),(-.017,-.023),(-.012,-.022)],
-        [(.008,-.017),(.015,-.024),(.020,-.025),(.023,-.020)],
-    )
-    for line in designs:
-        points=[]
-        for dx,dz in line:
-            x,z=origin.x+sign*dx,origin.z+dz
-            ok,p,_,_=shell.ray_cast((x,-.23,z),(0,1,0),distance=.31)
-            if ok:
-                points.append(Vector((p.x,p.y-.00072,p.z)))
-        if len(points)>1:
-            skin(cord("Low-contrast embroidered dragon",points,.00082,a["Shoulder embroidery"],5,2),
-                 rig,weights)
-
-
-def flat_cargo_pocket(leg,rig,side,sign,a):
-    def project(y,z,lift):
-        ok,p,_,_=leg.ray_cast((.37*sign,y,z),(-sign,0,0),distance=.37)
-        return Vector((p.x+sign*lift,y,z)) if ok else Vector((sign*.154,y,z))
-    rows=[]
-    for row in range(9):
-        t=row/8
-        z=.417+.088*t
-        width=.031+.014*math.sin(math.pi*t*.91)
-        rows.append([project(-.027+width*(i/9*2-1),z,.0047) for i in range(10)])
-    pocket=surface("Flat cargo patch pocket",rows,a["Olive twill"],closed=False,cap=False)
-    seam=cord("Flush pocket edge",[row[0] for row in rows[::-1]]+rows[0]+[row[-1] for row in rows],
-              .00092,a["Edge wear"],5)
-    flap=surface("Cargo pocket flap",[[project(-.027+.045*(i/11*2-1),z,.0067)
-                                          for i in range(12)] for z in (.482,.494,.514)],
-                 a["Olive twill"],closed=False,cap=False)
-    bone_parent(merge("Fitted cargo pocket",[pocket,seam,flap]),rig,f"thigh_{side}")
-
-
-
-def fit_waistband(rig,trousers,weights,material):
-    """Sew the two cuffs into a single continuous fitted trouser mesh."""
-    import bmesh
-
-    right,left=trousers[1],trousers[0]
-    left_ring=[left.data.vertices[i].co.copy() for i in range(32)]
-    right_ring=[right.data.vertices[i].co.copy() for i in range(32)]
-    outline=[left_ring[i%32] for i in range(20,45)]
-    outline.extend(right_ring[i] for i in range(4,29))
-    waistband=[outline]
-    for t,z,w,d in ((.50,.632,.130,.071),(1,.657,.119,.063)):
-        ring=[]
-        for p in outline:
-            angle=math.atan2(p.y+.003,p.x*.53)
-            waist=Vector((w*math.cos(angle),-.003+d*math.sin(angle),z))
-            blended=p.lerp(waist,t)
-            blended.z=z
-            ring.append(blended)
-        waistband.append(ring)
-    yoke=surface("Seamed waist yoke",waistband,material,cap=False)
-    gusset=[left_ring[i] for i in range(12,21)]+[right_ring[i%32] for i in range(28,37)]
-    crotch=mesh_object("Cargo crotch gusset",gusset,
-                       [(i,i+1,16-i,17-i) for i in range(8)],material)
-    pants=merge("Continuous cargo trousers",[left,right,yoke,crotch])
-    bm=bmesh.new()
-    bm.from_mesh(pants.data)
-    bmesh.ops.remove_doubles(bm,verts=list(bm.verts),dist=.0001)
-    bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces))
-    bm.to_mesh(pants.data)
-    bm.free()
-    skin(pants,rig,weights)
-
-
-def boots(rig, a, side, foot):
-    x = foot.x
-    horizontal = [
-        ((x,-.042,.002),.037,.091),((x,-.045,.012),.044,.099),
-        ((x,-.045,.028),.042,.099),((x,-.043,.043),.040,.090),
-    ]
-    upper = [
-        ((x,-.046,.025),.041,.095),((x,-.046,.042),.041,.095),
-        ((x,-.051,.063),.037,.078),((x,-.038,.078),.035,.055),
-        ((x,-.019,.100),.032,.038),((x,-.015,.118),.032,.032),
-    ]
-    def profile(name, levels, material):
-        rings = [[(cx+w*math.cos(t),cy+d*math.sin(t),z)
-                  for t in np.linspace(0,TAU,26,endpoint=False)]
-                 for (cx,cy,z),w,d in levels]
-        return surface(name,rings,material)
-    objects = [
-        profile("Lug outsole",horizontal,a["Rubber"]),
-        profile("Hiking boot upper",upper,a["Boot leather"]),
-        rounded("Scuffed toe cap",(x,-.103,.036),(.080,.070,.039),.017,a["Rubber"]),
-        cord("Boot upper binding",[(x-.035,-.082,.050),(x-.030,-.105,.061),
-                                   (x,-.127,.061),(x+.031,-.107,.060),(x+.036,-.078,.052)],
-             .0026,a["Boot leather"],6,3),
-        sweep("Woven boot tongue",smooth_path([
-            ((x,-.112,.062),.029,.004),((x,-.093,.076),.027,.003),
-            ((x,-.072,.091),.024,.004),((x,-.049,.111),.018,.003)],3),a["Boot mesh"],12),
-
-    ]
-    for y in np.linspace(-.119,.022,7):
-        for sign in (-1,1):
-            objects.append(rounded("Outsole tread",(x+sign*.034,y,.009),
-                                   (.024,.013,.017),.002,a["Rubber"],segments=1))
-    for y,z,offset in ((-.121,.067,.015),(-.097,.077,.014),(-.080,.087,.012),
-                       (-.064,.097,.010),(-.055,.108,.010)):
-        objects.append(cord("Round bootlace",[(x-.023,y+offset,z),
-                                               (x,y-.003,z+.002),
-                                               (x+.023,y+offset,z+.004)],.0025,
-                            a["Weathered canvas"],5,2))
-        objects.append(sphere("Boot eyelet",(x-.023,y+offset,z),
-                              (.004,.003,.004),a["Brass stitching"],8,4))
-        objects.append(sphere("Boot eyelet",(x+.023,y+offset,z+.004),
-                              (.004,.003,.004),a["Brass stitching"],8,4))
-    boot = merge("Left hiking boot" if side=="l" else "Right hiking boot",objects)
-    bone_parent(simplify(boot,.72),rig,f"foot_{side}")
-
-
-def satchel(rig, a):
-    center = (-.142,-.053,.636)
-    body = rounded("Canvas satchel",center,(.132,.069,.113),.025,a["Weathered canvas"],(0,-.10,-.13))
-    flap = rounded("Overlapping canvas flap",(-.142,-.081,.671),(.135,.032,.061),.014,
-                   a["Weathered canvas"],(0,-.10,-.13))
-    seam = cord("Canvas topstitch",[(-.201,-.09,.684),(-.198,-.098,.651),(-.145,-.101,.643),
-                                  (-.094,-.095,.652),(-.083,-.084,.676)],.0019,a["Brass stitching"],5,4)
-    tab = rounded("Leather closure",(-.139,-.098,.632),(.021,.009,.054),.004,a["Boot leather"],(0,-.10,0))
-    snap = sphere("Satchel stud",(-.139,-.105,.626),(.007,.003,.007),a["Brass stitching"],10,6)
-    binding=cord("Weathered satchel leather binding",
-                 [(-.198,-.079,.652),(-.200,-.079,.602),(-.183,-.080,.582),
-                  (-.121,-.087,.584),(-.085,-.083,.600),(-.082,-.080,.641)],
-                 .0034,a["Boot leather"],7,4)
-    bone_parent(merge("Field satchel",[body,flap,seam,tab,snap,binding]),rig,"spine_01")
-
-    front = [(-.155,-.095,.677),(-.12,-.088,.70),(-.071,-.08,.746),(-.022,-.082,.793),
-             (.029,-.078,.841),(.077,-.054,.885),(.104,-.022,.916),(.112,.025,.912)]
-    back = [(.112,.025,.912),(.100,.058,.891),(.044,.085,.828),(-.018,.089,.776),
-            (-.080,.080,.725),(-.137,.028,.682)]
-    for label, path in (("Front",front),("Back",back)):
-        part = sweep(label+" canvas strap",smooth_path([(v,.015,.003) for v in path]),
-                     a["Boot leather"],sides=10)
-        skin(part,rig,lambda v: split_weights(v,.68,.875,"spine_01","spine_03"))
-    buckle_path = [(.017,-.082,.81),(.037,-.079,.83),(.061,-.069,.816),
-                   (.040,-.075,.796),(.017,-.082,.81)]
-    bone_parent(cord("Satchel buckle",buckle_path,.0028,a["Brass stitching"],6),rig,"spine_03")
-
-
-def face(body, rig, samples, a):
-    def facial_surface(x,z,fallback):
-        hit,p,_,_=body.ray_cast((x,-.25,z),(0,1,0),distance=.19)
-        return min(p.y,fallback+.0016) if hit else fallback
-
-    parts=[]
-    for side in "lr":
-        sign=1 if side=="l" else -1
-        points=samples[f"helper-{side}-eye"]
-        center=Vector(tuple((min(v[i] for v in points)+max(v[i] for v in points))/2 for i in range(3)))
-        center.y-=.0008
-        rx,ry,rz=.0154,.0142,.01445
-        def eyeball_y(dx,dz):
-            return center.y-ry*math.sqrt(max(.12,1-(dx/rx)**2-(dz/rz)**2))
-        for upper in (True,False):
-            points=[]
-            for i in range(18):
-                t=i/17
-                dx=sign*(-.0126+.0258*t)
-                dz=(.0048 if upper else -.0040)*math.sin(math.pi*t)+.0008*(t-.5)
-                x,z=center.x+dx,center.z+dz
-                fallback=eyeball_y(dx,dz)-.0005
-                surface_y=facial_surface(x,z,fallback)
-                # Blend the lash root into the actual eyelid surface.
-                points.append(Vector((x,max(surface_y,fallback-.00030),z)))
-            parts.append(sweep("Upper lid" if upper else "Lower lid",
-                              [(p,.00028+.00045*math.sin(math.pi*i/17),.00037)
-                               for i,p in enumerate(points)],a["Lid edge"],6,normal=(0,0,1)))
-            if upper:
-                for i,p in enumerate(points[2:-2]):
-                    length=.00072+.00124*(i/13)
-                    tip=p+Vector((sign*.0008,-.00070,length))
-                    parts.append(sweep("Fine upper lash",[(p,.00021,.00011),
-                       (p.lerp(tip,.55),.00013,.00008),(tip,.00005,.00005)],
-                       a["Hair"],4,normal=(1,0,0)))
-        rng=random.Random(238+(side=="l"))
-        for i in range(38):
-            t=i/37
-            x=sign*(.011+.036*t)
-            z=1.120+.006*math.sin(math.pi*t)-.0019*t+rng.uniform(-.00075,.00065)
-            y=facial_surface(x,z,-.109+.017*t*t)-.00031
-            p=Vector((x,y,z-.0008))
-            q=Vector((x+sign*(.0013+.0011*t),
-                      facial_surface(x+sign*.002,z+.0015,y)-.00028,
-                      z+.0014+rng.uniform(0,.0009)))
-            parts.append(sweep("Brushed individual brow strand",[(p,.00021,.00016),
-                               (p.lerp(q,.55),.00018,.00013),(q,.00006,.00008)],
-                               a["Hair"],4))
-    bone_parent(merge("Eyes, brows and lashes",parts),rig,"head")
-
-
-
-def bracer(rig, a):
-    wrist = rig.data.bones["hand_l"].head_local.copy()
-    axis = (wrist-rig.data.bones["lowerarm_l"].head_local).normalized()
-    center = wrist-axis*.014
-    across = Vector((1,0,0))
-    across = (across-across.dot(axis)*axis).normalized()
-    side = axis.cross(across)
-    def point(height, angle, r):
-        return center+axis*height+across*math.cos(angle)*r+side*math.sin(angle)*r*.90
-    profile=[(-.030,.026),(-.027,.033),(-.022,.034),(-.019,.030),
-             (.012,.028),(.014,.032),(.020,.032),(.023,.025)]
-    rings = [[point(t,TAU*j/40,r) for j in range(40)] for t,r in profile]
-    parts=[surface("Patinated cast cuff",rings,a["Ancient bronze"])]
-    for edge in (-.023,.016):
-        parts.append(cord("Polished bronze rim",[point(edge,TAU*j/40,.033 if edge<0 else .031)
-                                                for j in range(41)],.0018,a["Brass stitching"],5))
-    motifs = [
-        [(-.016,-.26),(.007,-.26),(.007,.17),(-.003,.17),(-.003,-.064),(.002,-.064)],
-        [(-.014,.23),(-.014,-.14),(-.009,-.14)],
-        [(.012,-.18),(.012,.19)],
-    ]
-    for i in range(10):
-        angle = TAU*i/10
-        for motif in motifs:
-            pts=[point(t,angle+u,.0307-(t+.012)*.07) for t,u in motif]
-            parts.append(cord("Inlaid seal groove",pts,.00105,a["glow"],5))
-    bone_parent(merge("Bracer",parts),rig,"hand_l")
-    muzzle=empty("Muzzle",tuple(wrist+axis*.023+across*.05))
-    bone_parent(muzzle,rig,"hand_l")
+    by_index = {group.index: group for group in groups.values()}
+    for vertex, row in zip(body.data.vertices, weights[equivalent]):
+        active = np.argsort(row)[-4:]
+        total = row[active].sum()
+        for index in active:
+            if row[index] > 1e-5:
+                by_index[index].add([vertex.index], row[index]/total, "REPLACE")
+    print("Heat weights:", ", ".join(sorted(used)))
 
 
 def direction_pose(rig, side, directions):
@@ -643,23 +667,6 @@ def direction_pose(rig, side, directions):
     return result
 
 
-def fingers(rig, side, amount):
-    sign = 1 if side == "l" else -1
-    bones = rig.data.bones
-    index = bones[f"index_01_{side}"].head_local
-    pinky = bones[f"pinky_01_{side}"].head_local
-    axis = tuple((pinky-index).normalized()*sign)
-    result = {}
-    for digit in ("index","middle","ring","pinky"):
-        for joint, degrees in enumerate((45,81,59),1):
-            name = f"{digit}_{joint:02d}_{side}"
-            result[name] = (axis, degrees*amount, (0,0,0))
-    thumb_axis = (sign*.55,-.23,.78)
-    for joint, degrees in enumerate((20,29,35),1):
-        result[f"thumb_{joint:02d}_{side}"] = (thumb_axis, degrees*amount, (0,0,0))
-    return result
-
-
 def animate(rig):
     def turn(x=0,y=0,z=0,offset=(0,0,0)):
         axes=((1,0,0),(0,1,0),(0,0,1))
@@ -668,19 +675,19 @@ def animate(rig):
                 return (axis,value,offset)
         return (axes[0],0,offset)
 
-    def pose(left=None, right=None, fist=.14, **body):
+    def pose(left=None, right=None, **body):
         neutral=((.29,-.03,-1),(.19,-.29,-1),(.03,-.24,-1))
         l=left or neutral
         r=right or tuple((-x,y,z) for x,y,z in neutral)
         return (direction_pose(rig,"l",l) | direction_pose(rig,"r",r)
-                | fingers(rig,"l",fist) | fingers(rig,"r",.17) | body)
+                | body)
 
     neutral=pose(right=((-0.27,-.09,-1),(-.16,-.31,-1),(-.08,-.20,-1)),
                  head=turn(y=-1.2))
     breathe=pose(spine_03=turn(x=-3),head=turn(y=2))
     relax=pose(spine_03=turn(x=1.7),head=turn(y=-1.4))
     prep=pose(left=((.52,.24,-.83),(-.01,-.41,.91),(-.05,-.59,.8)),
-              fist=.38, spine_03=turn(z=-8),head=turn(z=4))
+              spine_03=turn(z=-8),head=turn(z=4))
     reach=pose(left=((.17,-.96,-.17),(-.10,-.995,.12),(-.18,-.97,-.10)),
                right=((-0.4,.35,-1),(-.2,-.28,-1),(-.1,-.34,-1)),
                spine_03=turn(z=11),head=turn(z=-6))
@@ -688,7 +695,7 @@ def animate(rig):
                 right=((-0.52,.34,-.72),(-.07,-.63,.55),(-.01,-.83,.35)),
                 spine_01=turn(x=-12),head=turn(x=-14))
     cheer=pose(left=((.58,-.30,-.43),(.0,-.2,.94),(.1,-.19,.98)),
-               fist=.89, spine_03=turn(y=-6),head=turn(x=-6))
+               spine_03=turn(y=-6),head=turn(x=-6))
     guard=pose(left=((.42,.04,-.90),(-.74,-.49,.48),(-.67,-.43,.6)),
                right=((-0.36,-.08,-.85),(.43,-.75,.28),(.27,-.87,.35)),
                spine_03=turn(x=1),head=turn(x=4))
@@ -708,48 +715,63 @@ def animate(rig):
 
 
 def build():
-    root=new_asset("Hero")
-    body, rig, samples, data, eyes, teeth=make_human()
-    rig.parent=root
-    a=palette()
-    body.data.materials.append(a["Skin"])
-    apply_skin(body,a["Skin"],data)
-    garments(rig,a)
-    satchel(rig,a)
-    face(body,rig,samples,a)
-    finish_eyes(eyes,samples,rig,a["Eye catchlight"])
-    teeth.name="MakeHuman teeth"
-    teeth.data.materials.clear()
-    teeth.data.materials.append(a["Tooth ivory"])
-    for poly in teeth.data.polygons:
-        poly.material_index=0
-    for vertex in teeth.data.vertices:
-        vertex.co.y-=.0046
-        vertex.co.z-=.0011
-    bone_parent(simplify(teeth,.49),rig,"head")
-    haircut(rig,a["Hair"])
-    bracer(rig,a)
-    child_head_shape(body,rig)
-    a.uv([obj for obj in root.children_recursive if obj != body])
-    bake_clothes(root)
+    bpy.context.preferences.view.language = "en_US"
+    root = new_asset("Hero")
+    body = load_mesh()
+    points, normals, faces, uv = geometry(body)
+    arm = arm_components(body, points)
+    images, band, jacket, gear_faces = textures(body, points, normals, faces, uv, arm)
+    # Put the origin between the centers of the soles.
+    sole = points[points[:, 2] < .024]
+    left, right = sole[sole[:, 0] > 0], sole[sole[:, 0] < 0]
+    centers = [(foot.min(axis=0)+foot.max(axis=0))*.5 for foot in (left,right)]
+    origin = np.mean(centers,axis=0)
+    origin[2] = points[:, 2].min()
+    scale = HEIGHT/np.ptp(points[:, 2])
+
+    def transform(point):
+        return (point-origin)*scale
+
+    # Transfer the satchel/strap classification before splitting the cuff.
+    counts = np.bincount(faces.ravel(), minlength=len(points))
+    votes = np.bincount(faces[gear_faces].ravel(), minlength=len(points))
+    gear = body.data.attributes.new("Upper body gear", "FLOAT", "POINT")
+    gear.data.foreach_set("value", (votes/np.maximum(1,counts)).astype(np.float32))
+    cuff = body.data.attributes.new("Cuff seam", "BOOLEAN", "POINT")
+    cuff.data.foreach_set("value", np.bincount(faces[band].ravel(), minlength=len(points)) > 0)
+    arms = body.data.attributes.new("Sleeve region", "INT", "POINT")
+    arms.data.foreach_set("value", arm.astype(np.int32))
+    bracer = split_bracer(body, band, jacket, materials(images))
+    positions = np.array([v.co[:] for v in body.data.vertices])
+    gear = [value.value for value in body.data.attributes["Upper body gear"].data]
+    cuff = [value.value for value in body.data.attributes["Cuff seam"].data]
+    arm = [value.value for value in body.data.attributes["Sleeve region"].data]
+    for obj in (body, bracer):
+        obj.data.attributes.remove(obj.data.attributes["Upper body gear"])
+        obj.data.attributes.remove(obj.data.attributes["Cuff seam"])
+        obj.data.attributes.remove(obj.data.attributes["Sleeve region"])
+        for vertex in obj.data.vertices:
+            vertex.co = transform(np.array(vertex.co))
+    rig = skeleton(root, transform)
+    bind(body, rig, positions, gear, cuff, arm)
+    bone_parent(bracer, rig, "hand_l")
+    muzzle = empty("Muzzle", transform(np.array((.181,-.070,.452))))
+    bone_parent(muzzle, rig, "hand_l")
     animate(rig)
-    root.rotation_euler.z=math.pi/2
-    model=ROOT/"public"/"models"/"hero.glb"
-    # Apply all construction modifiers before export; retain the rig and Blink target.
-    for obj in root.children_recursive:
-        for modifier in list(obj.modifiers):
-            if modifier.type!="ARMATURE":
-                activate(obj)
-                bpy.ops.object.modifier_apply(modifier=modifier.name)
-    export(root,model,use_rest_pose=False,apply_modifiers=False)
-    target=(0,0,.609)
-    source=studio(1.22,root,"hero",[
-        ("front",target,math.pi/2,.065,1.38),("three-quarter",target,math.pi*.29,.067,1.39),
-        ("side",target,0,.06,1.39),("head",(0,0,1.09),math.pi*.37,.04,.31),
-        ("concept",(.012,0,.610),math.pi*.399,.023,1.34),
+    root.rotation_euler.z = math.pi/2
+    export(root, ROOT/"public"/"models"/"hero.glb", use_rest_pose=False, apply_modifiers=False)
+    center = (0,0,.61)
+    face = (.085,.025,1.065)
+    studio(HEIGHT, root, "hero", [
+        ("front", center, math.pi/2, .025, 1.39),
+        ("side", center, 0, .025, 1.39),
+        ("back", center, -math.pi/2, .025, 1.39),
+        ("three-quarter", center, math.pi*.71, .055, 1.39),
+        ("head-front", face, math.pi/2, .00, .346),
+        ("head-three-quarter", face, math.pi*.68, .045, .346),
+        ("concept", center, math.pi*.56, .020, 1.38),
     ])
-    return {"model":str(model),"source":str(source)}
 
 
 if __name__ == "__main__":
-    result = build()
+    build()

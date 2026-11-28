@@ -2,6 +2,7 @@
 import argparse
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import struct
 from urllib.parse import urlencode
@@ -55,18 +56,16 @@ def inspect(spec):
     materials={m["name"]:m for m in doc["materials"]}
     if spec["root"] == "Hero":
         assert "jacket" in materials
-        assert materials["Hair cards"].get("alphaMode") == "MASK"
-        assert .25 < materials["Hair cards"].get("alphaCutoff",.5) < .66
-        blink=[mesh for mesh in doc["meshes"] if "Blink" in mesh.get("extras",{}).get("targetNames",[])]
-        assert len(blink)==1
-        morphs=blink[0]["extras"]["targetNames"]
-        assert blink[0]["weights"][morphs.index("Smile")]==1
-        assert blink[0]["weights"][morphs.index("Blink")]==0
-        assert materials["jacket"]["normalTexture"].get("texCoord")==1
-        assert materials["Olive twill"]["normalTexture"].get("texCoord")==1
-        assert "KHR_materials_clearcoat" in materials["MakeHuman high-poly brown eyes"]["extensions"]
-        assert any("POSITION" in target for primitive in blink[0]["primitives"]
-                   for target in primitive.get("targets",[]))
+        # Blender +90° around Z is glTF +90° around Y. q and -q are equivalent.
+        x, y, z, w = roots[0]["rotation"]
+        assert abs(x)+abs(z) < 1e-6 and abs(abs((y+w)*math.sqrt(.5))-1) < 1e-6
+        expected = {"spine_01", "spine_03", "head"}
+        expected |= {f"{part}_{side}" for part in ("upperarm", "lowerarm", "hand", "thigh", "calf", "foot")
+                     for side in ("l", "r")}
+        assert expected <= joint_names, expected-joint_names
+        assert any("mesh" in node and "skin" in node for node in nodes)
+        bracer = doc["meshes"][by_name["Bracer"]["mesh"]]
+        assert all(doc["materials"][p["material"]]["name"] == "glow" for p in bracer["primitives"])
     else:
         assert materials["Violet haze"].get("alphaMode") == "BLEND"
         assert any("recessed patina" in name for name in materials)
@@ -74,8 +73,7 @@ def inspect(spec):
     assert len(glow) == 1 and "emissiveTexture" in glow[0]
     for material in doc["materials"]:
         assert "baseColorTexture" in material["pbrMetallicRoughness"]
-        if (material.get("alphaMode","OPAQUE") == "OPAQUE"
-                and material["name"]!="MakeHuman high-poly brown eyes"):
+        if material.get("alphaMode", "OPAQUE") == "OPAQUE":
             assert "metallicRoughnessTexture" in material["pbrMetallicRoughness"]
             assert "normalTexture" in material
             assert "occlusionTexture" in material
@@ -109,7 +107,10 @@ def inspect(spec):
                 start = bin_start + view.get("byteOffset",0) + out.get("byteOffset",0)
                 end = start+4*components*(out["count"]-1)
                 first, last = struct.unpack_from(fmt,data,start), struct.unpack_from(fmt,data,end)
-                assert max(abs(a-b) for a,b in zip(first,last)) < 1e-4, (name, first, last)
+                if spec["root"] == "Hero":
+                    assert first == last, (name, first, last)
+                else:
+                    assert max(abs(a-b) for a,b in zip(first,last)) < 1e-4, (name, first, last)
     print(f"{path.name}: {tris:,} tris, {length:,} bytes, {len(images)} images {sizes}")
     print("  " + ", ".join(animations))
 
@@ -175,59 +176,44 @@ def check_poses(page, name):
         }
         const peak = swing.pop();
         root.rotation.y = yaw;
-        return {height, length, ground, supportDrift, peak, maxSwing:Math.max(...swing)};
+        return {height, length, ground, supportDrift, peak, start:swing[0], maxSwing:Math.max(...swing)};
     }""", hero)
     expected_height = 1.22 if hero else 2.62
-    assert abs(data["height"]-expected_height) <= .045, data
+    assert abs(data["height"]-expected_height) <= (.005 if hero else .045), data
     if not hero:
         assert abs(data["length"]-3.8) < .12, data
     assert abs(data["ground"]) < .005, data
     assert max(data["supportDrift"].values()) < .005, data
+    if hero:
+        assert data["peak"] > .30 and data["peak"]-data["start"] > .18, data
     assert data["maxSwing"]-data["peak"] < .028, data
     print(f"{name} rest bounds, stance drift and attack peak · {data}")
 
 
-def capture_blink(page, results):
+def viewer_url(server, params):
+    base = server.rstrip("/")
+    if not base.endswith("/pinyin-quest"):
+        base += "/pinyin-quest"
+    return f"{base}/viewer.html?{urlencode(params)}"
+
+
+def capture_red_jacket(page, result):
     page.evaluate("""() => {
-        const {THREE, root, camera} = window.__assetCheck;
-        let blink = null;
-        root.traverse(o => { if (o.morphTargetDictionary?.Blink !== undefined) blink = o; });
-        if (blink === null) throw new Error("Blink morph is unavailable in three.js");
-        const target = blink.geometry.morphAttributes.position[blink.morphTargetDictionary.Blink];
-        const hero = root.getObjectByName("Hero");
-        const side = new THREE.Vector3();
-        const shift = new THREE.Vector3();
-        const affected = [0,0];
-        root.updateMatrixWorld(true);
-        for (let i=0;i<target.count;i++) {
-            shift.fromBufferAttribute(target,i);
-            if (!blink.geometry.morphTargetsRelative) {
-                side.fromBufferAttribute(blink.geometry.attributes.position,i);
-                shift.sub(side);
+        const {root} = window.__assetCheck;
+        root.rotation.y = -Math.PI * .42;
+        const jackets = new Set();
+        root.traverse(object => {
+            if (!object.isMesh) return;
+            for (const material of [object.material].flat()) {
+                if (material.name === "jacket") jackets.add(material);
             }
-            if (shift.length() < .00015) continue;
-            blink.getVertexPosition(i,side);
-            blink.localToWorld(side);
-            hero.worldToLocal(side);
-            if (side.y<1.042 || side.y>1.155) throw new Error("Blink affects skin outside the eyes");
-            affected[side.x>0 ? 1 : 0]++;
-        }
-        if (Math.min(...affected)<40 || Math.min(...affected)<Math.max(...affected)*.45) {
-            throw new Error("Blink differs across the two eyelids: "+affected.join(", "));
-        }
-        window.__blinkPreview = blink;
-        camera.position.set(0,1.122,.741);
-        camera.lookAt(0,1.095,.027);
-        document.getElementById("info").style.display="none";
+        });
+        if (jackets.size !== 1) throw new Error("Viewer could not find the jacket material");
+        for (const material of jackets) material.color.setHex(0x8e2a22);
+        document.getElementById("info").style.display = "none";
     }""")
-    next_frame="new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
-    for state,value in (("open",0),("closed",1)):
-        page.evaluate("""value => {
-            const mesh = window.__blinkPreview;
-            mesh.morphTargetInfluences[mesh.morphTargetDictionary.Blink] = value;
-        }""",value)
-        page.evaluate(next_frame)
-        page.screenshot(path=results/f"hero-web-eyes-{state}.png")
+    page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    page.screenshot(path=result)
 
 
 def capture_scene_scale(page,server,asset,result):
@@ -236,7 +222,7 @@ def capture_scene_scale(page,server,asset,result):
     params={"m":spec["model"],"yaw":angle,"bg":"bg/c1.jpg","dist":5.4 if asset=="hero" else 7.4}
     proxy="**/viewer.html?html-proxy*"
     page.route(proxy,instrument_viewer)
-    page.goto(f"{server.rstrip('/')}/pinyin-quest/viewer.html?{urlencode(params)}")
+    page.goto(viewer_url(server, params))
     page.wait_for_function("window.__ready === true",timeout=15000)
     pixels=page.evaluate("""asset => {
         const {THREE, root, camera, ground}=window.__assetCheck;
@@ -299,7 +285,7 @@ def capture(names, server):
                     params = {"m":spec["model"],"yaw":spec["yaw"],"dist":spec["distance"]}
                     if position is not None:
                         params.update(a=action,t=position)
-                    page.goto(f"{server.rstrip('/')}/pinyin-quest/viewer.html?{urlencode(params)}")
+                    page.goto(viewer_url(server, params))
                     try:
                         page.wait_for_function("window.__ready === true",timeout=12000)
                     except Exception as error:
@@ -320,7 +306,7 @@ def capture(names, server):
                     if action == "rest":
                         check_poses(page, name)
                         if name == "hero":
-                            capture_blink(page, results)
+                            capture_red_jacket(page, results/"hero-web-red-jacket.png")
                         page.unroute(proxy, instrument_viewer)
                 print(f"{name} viewer · {info.replace(chr(10), ' · ')}")
                 capture_scene_scale(page,server,name,results/f"{name}-third-game-scale.png")

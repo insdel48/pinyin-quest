@@ -7,6 +7,24 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from check import ROOT
 
 
+def compare_faces(reference, render_dir, output):
+    with Image.open(reference) as source:
+        concept = source.crop((320, 0, 666, 359)).convert("RGB")
+    width, height = 455, 466
+    for view, label in (("front", "Front"), ("three-quarter", "Three-quarter")):
+        with Image.open(render_dir / f"hero-blender-head-{view}.png") as source:
+            render = source.convert("RGB")
+        canvas = Image.new("RGB", (2*width+36, height+54), "#28282b")
+        draw = ImageDraw.Draw(canvas)
+        font = ImageFont.load_default(size=18)
+        for i, (caption, photo) in enumerate((("Concept", concept), (label, render))):
+            x = 12+i*(width+12)
+            draw.text((x, 10), caption, font=font, fill="#eeeae5")
+            fitted = ImageOps.contain(photo, (width,height), Image.Resampling.LANCZOS)
+            canvas.paste(fitted, (x+(width-fitted.width)//2, 38+(height-fitted.height)//2))
+        canvas.save(output/f"hero-face-{view}-comparison.png", optimize=True)
+
+
 def compare(references, render_dir, output, round_number, selection=None, prefix=""):
     for asset, file, bounds in (
         ("hero", "A-hero.png", (0.02, 0.0, .98, 1.0)),
@@ -14,6 +32,8 @@ def compare(references, render_dir, output, round_number, selection=None, prefix
     ):
         if selection and selection!=asset:
             continue
+        if asset == "hero":
+            compare_faces(references / file, render_dir, output)
         with Image.open(references / file) as raw:
             w, h = raw.size
             ref = raw.crop(tuple(round(v * d) for v,d in zip(bounds,(w,h,w,h))))
