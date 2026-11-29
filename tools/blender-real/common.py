@@ -247,6 +247,29 @@ class TextureAtlas:
             height += .23*weathering + .53*flecks + .31*grain
             rough = np.clip(rough + .25*patina, 0, 1)
             metal = np.clip(metal - .19*patina, 0, 1)
+        elif kind in ("granite", "jade", "ceramic", "sandstone"):
+            field = value_noise(rng, tile, 12)
+            grains = value_noise(rng, tile, 79)
+            weather = value_noise(rng, tile, 29)
+            veins = np.exp(-np.square((field + weather*.26)/.068))
+            if kind == "jade":
+                factor += .23*field + .19*weather - .23*veins
+                height += .027*weather + .021*grains - .021*veins
+                rough = np.clip(rough + .10*veins - .08*field, 0, 1)
+            elif kind == "granite":
+                crystals = value_noise(rng, tile, 121)
+                factor += .14*field + .10*weather + .25*grains + .21*crystals
+                height += .061*grains + .048*crystals
+                rough = np.clip(rough + .16*grains, 0, 1)
+            else:
+                pits = np.clip((grains-.13)*1.3, 0, .35)
+                strata = np.sin(29*y + .8*field + 3*x)
+                factor += .23*field + .17*weather - .34*pits
+                height += .08*weather - .16*pits
+                if kind == "sandstone":
+                    factor += .10*strata
+                    height += .056*strata
+                rough = np.clip(rough + .19*pits, 0, 1)
         elif kind == "leather":
             factor += .18*mottled + .18*grain
             height += .15*mottled + .20*grain

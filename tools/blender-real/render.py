@@ -23,9 +23,10 @@ def render(directory, labels):
 
 
 if __name__ == "__main__":
+    stem = Path(bpy.data.filepath).stem
     default = Path(__file__).resolve().parents[2] / "art-work" / "real"
+    if stem != "hero":
+        default /= stem
     args = sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []
-    hero = Path(bpy.data.filepath).stem == "hero"
-    labels = (("front", "side", "back", "head-front", "head-three-quarter", "concept")
-              if hero else ("front", "three-quarter", "side", "head"))
+    labels = [obj.name for obj in bpy.context.scene.objects if obj.type == "CAMERA"]
     render(Path(args[0]).resolve() if args else default, args[1:] or labels)

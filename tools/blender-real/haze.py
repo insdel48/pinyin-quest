@@ -21,7 +21,7 @@ def haze_material():
     alpha=np.clip(cloud*envelope*wisps*.78,0,.53)
     light=(.10+.16*np.exp(-((u-turn)/.19)**2))*(1-.68*t)
     rgba=np.stack((.092+.41*light,.043+.12*light,.131+.57*light,alpha),axis=-1).astype(np.float32)
-    image=TextureAtlas.pack_image("Suanni translucent vapor",rgba,"sRGB",alpha=True)
+    image=TextureAtlas.pack_image("Translucent seam vapor",rgba,"sRGB",alpha=True)
     material=bpy.data.materials.new("Violet haze")
     material.use_nodes=True
     material.surface_render_method="BLENDED"
@@ -38,15 +38,11 @@ def haze_material():
     return material
 
 
-def place_haze(rig):
+def place_haze(rig, sources):
+    """Mirror bone-local seam paths across the model's sagittal plane."""
     material=haze_material()
     for side in (-1,1):
-        # Cards grow out of the assembly gaps and fold back into the outline.
-        for joint,start,guide,end,width in (
-            ("Chest",(-.83,.56,1.28),(-.69,.68,1.38),(-.43,.685,1.55),.112),
-            ("Neck",(-.90,.50,1.64),(-.77,.62,1.82),(-.43,.664,2.05),.132),
-            ("Spine",(.30,.351,1.76),(.54,.434,1.94),(.87,.45,2.075),.106),
-        ):
+        for joint,start,guide,end,width in sources:
             points=[Vector((x,side*y,z)) for x,y,z in (start,guide,end)]
             ribbon=smooth_path(list(zip(points,(width*.43,width,width*.49),(.001,)*3)),6)
             cards=[]

@@ -1,0 +1,13 @@
+{
+  "sockets": {"Core": ["Chest", [-0.406, 0, 1.331]], "Mouth": ["Head", [-1.246, 0, 1.976]]},
+  "armor": ["Chest", "Wing.L", "Wing.R"],
+  "feet": ["Talon"],
+  "lift": {"Attack": ["Talon"]},
+  "airborne": {"Attack": [0.25, 0.74]},
+  "height": [2.14, 2.45],
+  "yaw": 31,
+  "distance": 7.15,
+  "frames": {"Attack": [0.29, 0.52]},
+  "attack": {"bone": "Talon", "axis": 1, "direction": 1, "min": 0.25},
+  "defeat_head": 0.23
+}

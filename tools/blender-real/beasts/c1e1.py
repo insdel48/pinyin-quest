@@ -1,36 +1,13 @@
-"""Sculpt, rig and export the bronze Suanni guardian."""
+"""The approved Suanni sculpt, with its original silhouette and choreographed poses."""
 import math
-from pathlib import Path
 import random
-import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import bpy
-from bronze import bake_castings
-from haze import place_haze
 from mathutils import Vector
 
-from common import (ROOT, TAU, TextureAtlas, activate, bone_parent, clip, cord, empty,
-                    export, merge, new_asset, rig_object, simplify, skin, smooth_path,
-                    sphere, studio, surface, sweep)
-
-
-def palette():
-    return TextureAtlas("Suanni", [
-        ("Foundry bronze", (.242,.217,.188), .69,.52,"metal",0),
-        ("Dark cast seams", (.177,.270,.207), .81,.27,"metal",0),
-        ("Verdigris repoussé", (.219,.340,.281), .78,.36,"metal",0),
-        ("Burnished edges", (.574,.373,.187), .31,.91,"leather",0),
-        ("Old gilding", (.446,.347,.226), .49,.69,"bronze",0),
-        ("Mane bronze", (.329,.246,.165), .59,.60,"metal",0),
-        ("Horn and talons", (.555,.410,.252), .49,.73,"leather",0),
-        ("Oxidized claw", (.223,.191,.163), .66,.48,"metal",0),
-        ("Mouth interior", (.080,.044,.058), .81,.14,"leather",0),
-        ("glow", (.58,.203,1), .3,.18,"glow",3.25),
-        ("Dulled metal", (.262,.272,.222), .57,.71,"bronze",0),
-        ("Burnished muzzle", (.321,.27,.22), .60,.53,"leather",0),
-    ], size=2048)
+from common import TAU, bone_parent, cord, merge, simplify, skin, smooth_path, sphere, surface, sweep
+from kit import DOME, SHOULDER, animate_clips, armor, cast_union, guardian_rig, leg_names, rotation, shield, transition
+from materials import guardian_palette
+from bronze import bake_castings
 
 
 LEGS = {
@@ -41,14 +18,10 @@ LEGS = {
 }
 
 
-def leg_names(label):
-    family, side = label.split(".")
-    return label, f"{family}Shin.{side}", f"{family}Paw.{side}"
-
+CHAINS = [(leg_names(label), points) for label, points in LEGS.items()]
 
 def skeleton(root):
     bones = [
-        ("Master",(0,0,0),(0,0,.34),None),
         ("Spine",(.39,0,1.44),(-.43,0,1.51),"Master"),
         ("Chest",(-.56,0,1.49),(-.91,0,1.79),"Spine"),
         ("Neck",(-.94,0,1.73),(-1.21,0,1.98),"Chest"),
@@ -59,15 +32,7 @@ def skeleton(root):
         ("Tail.01",(1.05,0,1.42),(1.47,.07,1.68),"Spine"),
         ("Tail.02",(1.47,.07,1.68),(1.67,.10,1.89),"Tail.01"),
     ]
-    for label, (p0,p1,p2,p3) in LEGS.items():
-        thigh, shin, paw = leg_names(label)
-        bones.extend(((thigh,p0,p1,"Master"),(shin,p1,p2,thigh),(paw,p2,p3,shin)))
-    return rig_object("Suanni Skeleton",root,bones)
-
-
-def transition(lo,hi,pos):
-    t = max(0,min(1,(pos-lo)/(hi-lo)))
-    return t*t*(3-2*t)
+    return guardian_rig(root, "Suanni Skeleton", bones, CHAINS)
 
 
 def body_weights(v):
@@ -85,29 +50,6 @@ def body_weights(v):
         thigh:limb*(1-shin_factor), shin:limb*shin_factor*(1-paw_factor),
         paw:limb*shin_factor*paw_factor,
     }
-
-
-def cast_union(name, parts, material, voxel, limit):
-    obj=merge(name,parts)
-    activate(obj)
-    bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
-    obj.data.remesh_voxel_size=voxel
-    bpy.ops.object.voxel_remesh()
-    smooth=obj.modifiers.new("Soften cast joins","SMOOTH")
-    smooth.factor=.72
-    smooth.iterations=3
-    bpy.ops.object.modifier_apply(modifier=smooth.name)
-    obj.data.calc_loop_triangles()
-    simplify(obj,min(1,limit/len(obj.data.loop_triangles)))
-    obj.data.materials.clear()
-    obj.data.materials.append(material)
-    uv=obj.data.uv_layers.active or obj.data.uv_layers.new(name="UVMap")
-    for face in obj.data.polygons:
-        face.use_smooth=True
-        for loop in face.loop_indices:
-            x,y,z=obj.data.vertices[obj.data.loops[loop].vertex_index].co
-            uv.data[loop].uv=(.57+.27*x+.093*y, .075+.36*z+.047*y)
-    return obj
 
 
 def body(rig,a):
@@ -353,59 +295,11 @@ def mane_and_tail(rig,a):
     return [*manes,crown,tail_flames]
 
 
-def shield(rig,a,name,bone,center,axis_u,axis_v,outline,bulge,pattern,additions=()):
-    center,u,v=map(Vector,(center,axis_u,axis_v))
-    normal=u.cross(v).normalized()
-
-    def point(x,y,height=0):
-        curvature = bulge * max(-.45,1-x*x*.72-y*y*.70)
-        return center+u*x+v*y+normal*(curvature+height)
-
-    # Radially loft the plate into a solid, with a distinct bevel around the rim.
-    rings=[]
-    for fraction,offset in ((.08,.025),(.58,.027),(.93,.022),(1,0),(.98,-.042),(.11,-.049)):
-        rings.append([point(x*fraction,y*fraction,offset) for x,y in outline])
-    pieces=[surface("Thick cast armor plate",rings,a["Verdigris repoussé"])]
-    for frac,radius,lift,mat in ((.993,.026,.012,"Burnished edges"),(.878,.014,.027,"Old gilding")):
-        pieces.append(cord("Worn cast edging",[point(x*frac,y*frac,lift)
-                                              for x,y in (*outline,outline[0])],radius,a[mat],7,2))
-    if pattern=="mask":
-        designs=[
-            [(-.78,-.09),(-.68,.19),(-.46,.44),(-.19,.31),(-.27,.12),(-.50,.18),(-.47,.02),(-.32,-.06)],
-            [(-.75,-.21),(-.53,-.40),(-.30,-.43),(-.17,-.24),(-.31,-.17),(-.45,-.26)],
-            [(-.54,.53),(-.34,.68),(-.11,.52)],
-        ]
-        designs += [[(-x,y) for x,y in segment] for segment in list(designs)]
-        designs.append([(0,.48),(.129,.06),(0,-.31),(-.129,.06),(0,.48)])
-    else:
-        cloud=[(-.82,-.30),(-.80,.27),(-.64,.49),(-.20,.49),(-.20,-.14),(-.58,-.14),
-               (-.58,.19),(-.38,.19)]
-        designs=[cloud,[(-x,-y) for x,y in cloud]]
-    for line in designs:
-        pieces.append(cord("Recess under relief",[point(x,y,.023) for x,y in line],
-                           .030,a["Dark cast seams"],7,2))
-        pieces.append(cord("Cast relief scroll",[point(x,y,.053) for x,y in line],
-                           .020,a["Old gilding"],7,2))
-    for j,(x,y) in enumerate(outline):
-        p=point(x*.795,y*.795,.048)
-        radius=.030 if j%3==0 else .022
-        pieces.append(sphere("Hammered rim rivet",p,(radius,radius,.78*radius),a["Burnished edges"],10,6))
-    for x,y in ((-.52,.55),(.52,.55),(0,-.55)):
-        pts=[point(x+dx,y+dy,.049) for dx,dy in ((-.075,0),(0,.069),(.075,0),(0,-.069),(-.075,0))]
-        pieces.append(cord("Inlaid bronze diamond",pts,.013,a["Old gilding"],6))
-    obj=simplify(merge(name,[*pieces,*additions]),.40 if name.startswith("Armor") else .34)
-    bone_parent(obj,rig,bone)
-    return obj
-
-
 def ornaments(rig,a):
-    dome=[(-.97,-.28),(-.86,.37),(-.58,.76),(0,.98),(.58,.76),(.86,.37),
-          (.97,-.28),(.70,-.49),(.43,-.78),(0,-.97),(-.43,-.78),(-.70,-.49)]
-    shoulder=[(-.96,-.20),(-.86,.51),(-.53,.83),(-.06,.97),(.52,.8),(.88,.45),
-              (.98,-.04),(.72,-.44),(.46,-.63),(.04,-.95),(-.46,-.63),(-.81,-.48)]
-    shield(rig,a,"Armor1","Head",(-1.52,0,2.153),(0,-.259,0),(.15,0,.21),dome,.063,"mask")
-    for name,side,sign in (("Armor2","L",1),("Armor3","R",-1)):
-        shield(rig,a,name,"Front."+side,(-.68,sign*.585,1.56),(-sign*.371,0,.042),
+    dome, shoulder = DOME, SHOULDER
+    armor(rig,a,1,"Head",(-1.52,0,2.153),(0,-.259,0),(.15,0,.21),dome,.063,"mask")
+    for number,side,sign in ((2,"L",1),(3,"R",-1)):
+        armor(rig,a,number,"Front."+side,(-.68,sign*.585,1.56),(-sign*.371,0,.042),
                (.065,-sign*.21,.351),shoulder,.16,"mask")
         shield(rig,a,"Haunch bronze saddle "+side,"Hind."+side,(.85,sign*.558,1.362),
                (-sign*.29,0,.02),(.020,-sign*.13,.287),shoulder,.132,"cloud")
@@ -435,9 +329,9 @@ def ornaments(rig,a):
         chest.append(cord("Cuirass rolled copper border",edge,.025,a["Burnished edges"],6))
     for col in (0,6,11,25,30,36):
         chest.append(cord("Cuirass ribs",[row[col] for row in wrap],.016,a["Old gilding"],6,2))
-    shield(rig,a,"Armor4","Chest",(-1.172,0,1.447),(0,-.323,0),(-.113,0,.334),
+    armor(rig,a,4,"Chest",(-1.172,0,1.447),(0,-.323,0),(-.113,0,.334),
            dome,.111,"mask",chest)
-    shield(rig,a,"Armor5","Spine",(.246,0,1.834),(.501,0,.025),(0,.346,.015),shoulder,.110,"cloud")
+    armor(rig,a,5,"Spine",(.246,0,1.834),(.501,0,.025),(0,.346,.015),shoulder,.110,"cloud")
 
 
 def cracks(rig,a,body):
@@ -478,56 +372,6 @@ def cracks(rig,a,body):
             skin(merge("Branching purple fissure",pieces),rig,body_weights)
 
 
-def rotation(axis, degrees, offset=(0,0,0)):
-    return axis,degrees,offset
-
-
-def leg_pose(label,pelvis,shift):
-    p0,p1,p2,_=map(Vector,LEGS[label])
-    target=p2+Vector(shift)-Vector(pelvis)
-    delta=target-p0
-    distance=delta.length
-    a=(p1-p0).length
-    b=(p2-p1).length
-    projected=(a*a-b*b+distance*distance)/(2*distance)
-    lift=math.sqrt(max(0,a*a-projected*projected))
-    forward=delta.normalized()
-    perpendicular=Vector((-forward.z,0,forward.x))
-    side=1 if label.startswith("Front") else -1
-    elbow=p0+forward*projected+perpendicular*side*lift
-    knee_angle=lambda v: math.atan2(v.x,v.z)
-    thigh=math.degrees(knee_angle(elbow-p0)-knee_angle(p1-p0))
-    lower=math.degrees(knee_angle(target-elbow)-knee_angle(p2-p1))
-    # Normalize angles across atan2's wrap before interpolation.
-    thigh=(thigh+180)%360-180
-    lower=(lower+180)%360-180
-    a,b,c=leg_names(label)
-    return {a:rotation((0,1,0),thigh),b:rotation((0,1,0),lower-thigh),
-            c:rotation((0,1,0),-lower)}
-
-
-def bake_leg_support(keyposes):
-    """Solve the ankles on every export frame while interpolating the body pose."""
-    frames = {}
-    keys = sorted(keyposes)
-    for start,end in zip(keys,keys[1:]):
-        (a,feet_a),(b,feet_b)=keyposes[start],keyposes[end]
-        for frame in range(start,end+1):
-            t=transition(start,end,frame)
-            pose={}
-            for joint,(axis,angle,offset) in a.items():
-                _,target_angle,target_offset=b[joint]
-                pose[joint]=rotation(axis,angle+(target_angle-angle)*t,
-                                     Vector(offset).lerp(Vector(target_offset),t))
-            translation=pose["Master"][2]
-            for label in LEGS:
-                origin=(0,0,0)
-                ankle=Vector(feet_a.get(label,origin)).lerp(Vector(feet_b.get(label,origin)),t)
-                pose.update(leg_pose(label,translation,ankle))
-            frames[frame]=pose
-    return frames
-
-
 def animate(rig):
     def pose(shift=(0,0,0), feet=None, chest=0, head=0, jaw=0, tail=0, mane=0, yaw=0):
         return {
@@ -556,45 +400,38 @@ def animate(rig):
              chest=-15,head=-14,jaw=-7,tail=12,mane=-6)
     still=pose(shift=(-.06,0,-.607),feet={"Front.L":(-.23,0,.01),"Front.R":(-.18,0,.006)},
                chest=-20,head=-19,jaw=-1,tail=6,mane=-6)
-    for label,duration,frames in (
-        ("Idle",3,{0:stand,15:inhale,31:stand,45:exhale,60:stand}),
-        ("Roar",1.6,{0:stand,6:roar_prep,12:roar,20:roar_peak,25:roar,32:stand}),
-        ("Attack",1,{0:stand,3:load,7:slash_up,10:slash,14:impact,20:stand}),
-        ("Hit",.5,{0:stand,3:sting,6:roar_prep,10:stand}),
-        ("Defeat",1.8,{0:stand,8:stumble,15:roar_prep,24:bow,31:still,36:still}),
-    ):
-        clip(rig,label,duration,bake_leg_support(frames))
+    animate_clips(rig, {
+        "Idle": {0:stand,15:inhale,31:stand,45:exhale,60:stand},
+        "Roar": {0:stand,6:roar_prep,12:roar,20:roar_peak,25:roar,32:stand},
+        "Attack": {0:stand,3:load,7:slash_up,10:slash,14:impact,20:stand},
+        "Hit": {0:stand,3:sting,6:roar_prep,10:stand},
+        "Defeat": {0:stand,8:stumble,15:roar_prep,24:bow,31:still,36:still},
+    }, CHAINS)
 
 
-def build():
-    root=new_asset("Foe")
-    rig=skeleton(root)
-    a=palette()
+SCALE = .98
+STUDIO_SIZE = 2.62
+CAMERAS = [
+    ("front",(-.2,0,1.30),-math.pi/2,.065,3.46),
+    ("three-quarter",(0,0,1.33),-math.pi*.225,.11,4.08),
+    ("side",(0,0,1.31),0,.035,4.19),
+    ("head",(-1.28,0,2.046),-math.pi*.316,.060,1.69),
+    ("concept",(.015,0,1.29),-math.pi*.208,.037,3.80),
+]
+HAZE = (
+    ("Chest",(-.83,.56,1.28),(-.69,.68,1.38),(-.43,.685,1.55),.112),
+    ("Neck",(-.90,.50,1.64),(-.77,.62,1.82),(-.43,.664,2.05),.132),
+    ("Spine",(.30,.351,1.76),(.54,.434,1.94),(.87,.45,2.075),.106),
+)
+
+
+def sculpt(rig):
+    a = guardian_palette("Suanni", "bronze", size=2048)
     casting=body(rig,a)
     head=face(rig,a)
     manes=mane_and_tail(rig,a)
     ornaments(rig,a)
     cracks(rig,a,casting)
-    place_haze(rig)
-    bone_parent(empty("Core",(-1.158,0,1.416)),rig,"Chest")
-    bone_parent(empty("Mouth",(-1.881,0,1.721)),rig,"Head")
     castings=[casting,head,*manes]
-    a.uv([o for o in root.children_recursive if o not in castings])
-    sculpt_material=a.make_material("Cast bronze with recessed patina",0)
-    bake_castings(castings,sculpt_material)
-    animate(rig)
-    root.scale=(.98,.98,.98)
-    model=ROOT/"public"/"models"/"foes"/"suanni.glb"
-    export(root,model)
-    source=studio(2.62,root,"suanni",[
-        ("front",(-.2,0,1.30),-math.pi/2,.065,3.46),
-        ("three-quarter",(0,0,1.33),-math.pi*.225,.11,4.08),
-        ("side",(0,0,1.31),0,.035,4.19),
-        ("head",(-1.28,0,2.046),-math.pi*.316,.060,1.69),
-        ("concept",(.015,0,1.29),-math.pi*.208,.037,3.80),
-    ])
-    return {"model":str(model),"source":str(source)}
-
-
-if __name__=="__main__":
-    result=build()
+    material=a.make_material("Cast bronze with recessed patina",0)
+    return a, castings, lambda: bake_castings(castings,material)
