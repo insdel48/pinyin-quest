@@ -9,6 +9,7 @@ from form import spiral_relief
 from kit import DOME, SHOULDER, armor
 from materials import guardian_palette
 from beasts import forms_ch4 as form
+from beasts import forms_ch4_detail as detail
 
 SCALE = 1.33
 # Move the casting back and left within the fixed battle camera.
@@ -85,6 +86,15 @@ def bronze_fan(rig,a):
         rings = [(p,w*1.065,d*1.065) for p,w,d in stations[-5:]]
         cap = form.sweep("Integrated gilt tail point",rings,a["Gilt border"],12,normal=(0,1,-.23))
         bone_parent(cap,rig,f"Tail.{i+1:02d}.5")
+        for index in (7,11,15):
+            points = []
+            for j,lift in ((index-1,1.05),(index,1.183),(index+1,1.05)):
+                center,w,d = stations[j]
+                points.append((center,w*lift,d*lift))
+            band = form.sweep("Cast divider between engraved tail sections",
+                points,a["Tail segment"],12,normal=(0,1,-.23),cap=False,
+                ripple=lambda _,angle:.08*math.cos(5*angle))
+            bone_parent(band,rig,f"Tail.{i+1:02d}.{index//4+1}")
     for sign,_ in form.SIDES:
         xx,yy,zz = .76,sign*.361,1.58
         volute = spiral_relief("Saddle hinge in amber stone",(xx,yy,zz),
@@ -103,9 +113,9 @@ def tail_engraving(x,y,z,nx,ny,nz):
     u = (z-.49*x+.24*y)/.24
     v = (x+.35*z+.78*y)/.18
     curls,rim = form.scales(u,v)
-    ring = abs((u+.085*np.sin(v*math.tau))%1-.5)
-    return np.maximum(curls*.91,np.clip((.11-ring)*16,0,1)),np.maximum(
-        rim*.90,np.clip((.14-abs(ring-.19))*11,0,1))
+    ring = abs((u+.038*np.sin(v*math.tau))%1-.5)
+    return np.maximum(curls*.68,np.clip((.105-ring)*21,0,1)),np.maximum(
+        rim*.86,np.clip((.102-abs(ring-.16))*16,0,1))
 
 
 def crown(rig,a):
@@ -141,11 +151,11 @@ def saddle_plate(rig,a):
 
 def sculpt(rig):
     a = guardian_palette("Lu Wu","sandstone",details=(
-        ("Mane recess",(.345,.226,.119),.73,.05,"sandstone",0),
-        ("Mane base",(.536,.372,.230),.66,.07,"sandstone",0),
-        ("Mane crest",(.651,.481,.310),.57,.09,"sandstone",0),
+        ("Mane recess",(.278,.185,.096),.72,.27,"metal",0),
+        ("Mane base",(.450,.320,.178),.62,.36,"metal",0),
+        ("Mane crest",(.605,.448,.251),.48,.49,"metal",0),
         ("Mouth interior",(.096,.047,.034),.78,.04,"leather",0),
-        ("Carved sand crests",(.65,.47,.27),.66,.08,"sandstone",0),
+        ("Carved sand crests",(.549,.395,.218),.61,.28,"sandstone",0),
         ("Pale tiger cheeks",(.70,.542,.344),.78,.05,"sandstone",0),
         ("Burnt stone",(.196,.123,.076),.73,.07,"sandstone",0),
         ("Tiger ivory",(.82,.69,.49),.62,.10,"sandstone",0),
@@ -153,12 +163,13 @@ def sculpt(rig):
         ("Amber relief",(.77,.484,.169),.36,.39,"jade",0),
         ("Gilt border",(.66,.439,.220),.51,.77,"bronze",0),
         ("Carved bronze shadow",(.204,.129,.066),.68,.53,"bronze",0),
+        ("Tail segment",(.576,.435,.230),.53,.70,"bronze",0),
         ("Tail bronze",(.452,.348,.219),.51,.72,"metal",0),
-    ),customize=form.flame_finish)
+    ),customize=detail.chased_finish)
     body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Body"],a["Gilt border"],strong=1.72)
     face = form.feline(rig,a,(-1.205,0,1.919),(1.20,1.31,1.06),"Body","Pale tiger cheeks",
                        "Burnt stone","Tiger ivory",ear_height=.08,gape=.075)
-    form.ruff(rig,a,-1.22,2.100,("Mane recess","Mane base","Mane crest"),reach=.77,spread=.61)
+    detail.curled_mane(rig,a,(-1.20,2.089),reach=.81,spread=.61)
     form.raised_scrolls(rig,body,a["Carved sand crests"],[
         (.59,1.38,.153),(.83,1.19,.131),(-.61,.99,.123),(-.71,.53,.103)],
         depth=.012)
@@ -168,8 +179,9 @@ def sculpt(rig):
     for i,(sign,side) in enumerate(form.SIDES,3):
         form.side_plate(rig,a,i,"Front."+side,-.655,sign*.637,1.497,sign,.329,.333,FINISH,bulge=.160)
     saddle_plate(rig,a)
-    return a,[body,face,tails],lambda: form.bake_cast(a,"Lu Wu",
-        [(body,form.volutes),(face,form.tiger_face),(tails,tail_engraving,"gilt bronze")],"gold sandstone")
+    return a,[body,face,tails],lambda: detail.inlaid_bake(a,"Lu Wu",
+        [(body,form.volutes,None),(face,form.tiger_face,None),(tails,tail_engraving,"bronze")],
+        ((.359,.254,.146),(.713,.545,.303),(.142,.197,.130),.68,.26))
 
 
 def animate(rig):
