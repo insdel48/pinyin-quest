@@ -1,7 +1,9 @@
 """Qilin, a dragon-headed bronze deer with gilt scales and thunder at its hooves."""
 import math
 
-from common import bone_parent, cord, skin, sphere
+from mathutils import Vector
+
+from common import bone_parent, cord, skin, smooth_path, sphere, sweep
 from form import spiral_relief
 from kit import armor, cast_union, rotation, violet_eye
 from beasts.forms_ch5 import (animate_quadruped, casting, flame_lock, locks, loft, paired_legs,
@@ -20,8 +22,7 @@ DETAILS=[
     swatch("Bronze cloud lip",(.53,.397,.228),.40,.75),
     swatch("Inlaid amber",(.58,.465,.285),.41,.72),
     swatch("Corroded scale plate",(.192,.271,.219),.54,.57,"bronze"),
-    swatch("Patinated fluted mane",(.323,.252,.171),.52,.65,"metal"),
-    swatch("Weathered flame crest",(.422,.322,.205),.48,.69,"metal"),
+    swatch("Weathered flame crest",(.408,.303,.185),.48,.69,"metal"),
     swatch("Tail-root bronze scales",(.306,.259,.186),.53,.64,"metal"),
     swatch("Cast bronze toe",(.46,.352,.235),.44,.69,"bronze"),
     swatch("Gold static",(.91,.58,.21),.43,.31,"glow",.77),
@@ -117,25 +118,66 @@ def dragon_head(rig,a):
     return head
 
 
+def carved_flame(a, name, points, size, normal):
+    """Cast a full-rooted curl with flared ribs and a tapered cutting edge."""
+    thickness=(.79,.98,.78,.53,.32,.14,.023)
+    width=(.88,1.00,.83,.64,.40,.22,.021)
+    path=smooth_path([(p,size*d,size*w) for p,d,w in zip(points,thickness,width,strict=True)],2)
+    bronze=a["Honey bronze"]
+    curl=sweep(name,path,bronze,12,normal=normal,
+               ripple=lambda i,t:.23*math.cos(4*t+.40*math.sin(i*.49))+.054*math.cos(8*t))
+    ridge=[]
+    outside=Vector(normal)
+    for i,(p,depth,span) in enumerate(path):
+        tangent=(Vector(path[min(i+1,len(path)-1)][0])-Vector(path[max(i-1,0)][0])).normalized()
+        normal_at=(outside-tangent*tangent.dot(outside)).normalized()
+        across=tangent.cross(normal_at)
+        crown=Vector(p)+normal_at*depth*1.24+across*span*.11*math.sin(i*.26)
+        ridge.append((crown,max(.001,depth*.11),max(.001,span*.082)))
+    lip=sweep("Fine cast lip along the crest",ridge,bronze,5,normal=normal)
+    return [curl,lip]
+
+
 def mane(rig,a):
+    groups={"Head":[],"Neck":[]}
     for sign in (-1,1):
-        for tier,count in enumerate((8,9)):
+        for tier,count in enumerate((10,12)):
             parts=[]
             for i in range(count):
-                t=i/(count-1)
-                x=-1.218+.29*t+.071*tier
-                y=sign*(.126+.075*t+.088*tier)
-                z=2.17-.57*t+.071*tier
-                reach=.30+.130*math.sin(math.pi*t)+.081*tier+.065*math.cos(2.27*i)
-                arch=.090+.089*math.sin(i*1.71+tier)
-                path=[(x,y,z),(x+.23*reach,y+sign*.080,z+.66*arch),
-                      (x+.64*reach,y+sign*(.119+.028*math.sin(i*2.17)),z+arch-.084*t),
-                      (x+.98*reach,y+sign*.119,z+.45*arch-.080*t)]
-                material="Weathered flame crest" if (i+2*tier)%4==0 else "Patinated fluted mane"
-                parts.append(flame_lock("Nested sculpted dragon mane",path,.071+.024*(1-t)+.012*math.cos(2.73*i),
-                    a[material],normal=(0,sign,.26),curl=.068+.062*math.sin(i*1.83+.4*tier)**2,
-                    turn=(-.20,-sign*.24,1),degrees=143+16*(i%4)))
-            casting(rig,"Contiguous curls along head and throat","Head" if tier==0 else "Neck",parts,.58)
+                t=(i+.35*tier)/(count-.65)
+                x=-1.225+.220*t+.126*tier
+                y=.112+.104*math.sin(math.pi*t*.83)+.024*tier
+                z=2.222-.510*t-.031*tier
+                reach=.355+.176*math.sin(math.pi*t)+.089*math.cos(i*2.26+tier*.51)
+                fall=.024+.155*t+.058*math.sin(i*2.05)
+                hook=.087+.075*math.sin(i*1.87+tier*.71)**2
+                sweep_up=i<2 or (i+tier)%3==1
+                tip=hook if sweep_up else -hook
+                points=[
+                    (x,sign*y,z),
+                    (x+.22*reach,sign*(y+.061),z+.059-.024*t),
+                    (x+.51*reach,sign*(y+.120+.021*math.cos(i*1.49)),z+.033-fall*.43),
+                    (x+.76*reach,sign*(y+.163+.023*math.sin(i*2.38)),z-.044-fall*.70),
+                    (x+.97*reach,sign*(y+.143),z-.041-fall*.80+tip*.44),
+                    (x+reach,sign*(y+.123),z-.040-fall*.71+tip*.97),
+                    (x+reach-.045-.046*t,sign*(y+.093),z-.046-fall*.71+tip*1.32),
+                ]
+                parts+=carved_flame(a,"Layered S-shaped mane lock",points,
+                    .062+.014*math.sin(math.pi*t)+.009*math.cos(i*2.9+tier),
+                    (0,sign,.23))
+            groups["Head" if tier==0 else "Neck"].extend(parts)
+
+        for i in range(4):
+            x=-1.187+.065*i
+            y=sign*(.049+.052*i)
+            z=2.141+.019*i
+            height=.284+.056*math.sin(i*2.76+.37)
+            reach=.286+.046*i
+            groups["Head"]+=carved_flame(a,"Hooked lock at the crown",[
+                (x,y,z),(x+.068,y+sign*.047,z+.36*height),
+                (x+.155,y+sign*.086,z+.67*height),(x+.79*reach,y+sign*.122,z+.56*height),
+                (x+.97*reach,y+sign*.117,z+.65*height),(x+reach,y+sign*.098,z+.89*height),
+                (x+reach-.050,y+sign*.086,z+height)],.061-.005*i,(0,sign,.31))
         side="L" if sign==1 else "R"
         clouds=[]
         for i in range(5):
@@ -147,6 +189,8 @@ def mane(rig,a):
                  (x+.228,y+sign*.089,z+.123)],.086-i*.009,a["Weathered flame crest"],
                 normal=(0,sign,.35),curl=.058+.008*(i%3),turn=(-.30,-sign*.16,1),degrees=151))
         casting(rig,"Five gilded cloud crests on shoulder","Cloud."+side,clouds,.62)
+    return [casting(rig,f"Layered carved {bone.lower()} mane",bone,parts,.48)
+            for bone,parts in groups.items()]
 
 
 def flank_relief(rig,a):
@@ -164,27 +208,27 @@ def tail(rig,a):
     skin(shaft,rig,lambda v: {"Tail.01":1-min(1,max(0,(v.x-1.10)/.39)),
                              "Tail.02":min(1,max(0,(v.x-1.10)/.39))})
     profiles=[
-        ([(1.58,.026,1.70),(1.79,-.025,1.80),(1.91,-.055,2.010),(1.82,-.07,2.125)],
-         .135,.110,(-.62,0,-.85)),
-        ([(1.70,.090,1.80),(1.90,.079,1.89),(1.99,.031,2.047),(1.991,.009,2.149)],
-         .091,.090,(-1,-.15,.27)),
-        ([(1.66,-.066,1.80),(1.76,-.101,1.931),(1.70,-.133,2.07),(1.56,-.143,2.104)],
-         .088,.073,(-.18,-.03,-1)),
-        ([(1.75,.117,1.91),(1.82,.136,2.095),(1.76,.124,2.21),(1.66,.10,2.245)],
-         .075,.089,(-.30,0,-1)),
-        ([(1.82,-.009,2.027),(1.92,-.03,2.186),(1.89,-.05,2.303),(1.824,-.065,2.349)],
-         .067,.075,(-1,-.09,-.53)),
-        ([(1.61,-.081,1.75),(1.66,-.132,1.83),(1.56,-.16,1.906),(1.44,-.154,1.926)],
-         .062,.064,(-.10,.12,-1)),
-        ([(1.89,.071,1.98),(2.02,.09,2.09),(2.036,.093,2.21),(2.005,.076,2.271)],
-         .063,.067,(-1,.14,0)),
+        (.106,[(1.59,.024,1.71),(1.76,-.032,1.80),(1.89,-.071,1.93),(1.91,-.091,2.075),
+               (1.85,-.095,2.184),(1.73,-.098,2.210),(1.66,-.083,2.135)]),
+        (.091,[(1.70,.100,1.80),(1.91,.092,1.91),(2.012,.062,2.08),(2.018,.038,2.214),
+               (1.96,.024,2.301),(1.853,.027,2.308),(1.796,.040,2.251)]),
+        (.077,[(1.68,-.037,1.80),(1.74,-.110,1.91),(1.70,-.162,2.014),(1.59,-.187,2.063),
+               (1.46,-.177,2.060),(1.403,-.149,2.005),(1.445,-.142,1.952)]),
+        (.066,[(1.78,.116,1.97),(1.83,.152,2.091),(1.79,.143,2.224),(1.702,.111,2.286),
+               (1.604,.078,2.316),(1.559,.060,2.383),(1.583,.041,2.419)]),
+        (.067,[(1.82,-.024,2.007),(1.92,-.085,2.118),(1.957,-.103,2.260),(1.908,-.123,2.370),
+               (1.811,-.106,2.423),(1.731,-.083,2.411),(1.690,-.056,2.365)]),
+        (.064,[(1.69,-.034,1.775),(1.80,-.112,1.829),(1.91,-.159,1.892),(1.99,-.173,1.989),
+               (2.001,-.165,2.078),(1.955,-.156,2.125),(1.907,-.151,2.109)]),
+        (.057,[(1.86,.085,1.95),(1.984,.125,2.021),(2.068,.143,2.111),(2.088,.130,2.203),
+               (2.042,.116,2.267),(1.983,.103,2.285),(1.946,.091,2.235)]),
+        (.052,[(1.68,.048,1.793),(1.612,-.018,1.884),(1.522,-.084,1.926),(1.423,-.111,1.896),
+               (1.370,-.103,1.843),(1.381,-.077,1.789),(1.424,-.065,1.783)]),
     ]
     parts=[]
-    for i,(points,width,radius,turn) in enumerate(profiles):
-        material="Weathered flame crest" if i in (0,2,4) else "Patinated fluted mane"
-        parts.append(flame_lock("Deep groove on a hooked tail flame",points,width,a[material],
-                     normal=(0,-1,.16),curl=radius,turn=turn,degrees=154+(i%3)*14))
-    casting(rig,"Overlapping S-curled copper tail flames","Tail.02",parts,.78)
+    for width,points in profiles:
+        parts+=carved_flame(a,"Tapering bronze flame tongue",points,width,(0,-1,.17))
+    return casting(rig,"Layered S-curled tail flame","Tail.02",parts,.67)
 
 
 def sparks(rig,a):
@@ -207,16 +251,16 @@ def sparks(rig,a):
 
 
 def sculpt(rig):
-    a=palette("Qilin inlaid bronze",DETAILS,{"Patinated fluted mane":("flame",6,2),
-        "Weathered flame crest":("flame",6,2),"Tail-root bronze scales":("scale",9,12)})
+    a=palette("Qilin inlaid bronze",DETAILS,{"Weathered flame crest":("flame",6,2),
+        "Tail-root bronze scales":("scale",9,12)})
     body=stance_body(rig,a,LEGS,TRUNK,(
         [(-.66,0,1.27),(-.79,0,1.48),(-.817,0,1.66),(-.92,0,1.84),(-1.03,0,1.97)],
         [(.238,.242),(.275,.269),(.244,.213),(.166,.152),(.124,.122)]),
         CAST,"Cast bronze toe",width=1.14,limit=10100,hoof_rims="Inlaid amber")
     head=dragon_head(rig,a)
-    mane(rig,a)
+    mantle=mane(rig,a)
     flank_relief(rig,a)
-    tail(rig,a)
+    finial=tail(rig,a)
     sparks(rig,a)
     armor(rig,a,1,"Neck",(-.988,-.229,1.707),(.223,0,-.053),(-.156,-.014,.308),NECK_SHIELD,.090,
           [CLOUD,[(-x,-y) for x,y in CLOUD]],finish=FINISH,fissure=True)
@@ -227,8 +271,17 @@ def sculpt(rig):
     def dragon_scales(x,y,z,nx,ny,nz):
         return scale_engraving(x,y,z,nx,ny,nz,size=.071,strength=1.18)
 
-    return surface_bake(a,"Qilin",((.294,.240,.160),(.64,.503,.307),(.095,.185,.159),.48,.65),
-                        [(body,dragon_scales),(head,None)])
+    _, body_meshes, bake_body=surface_bake(a,"Qilin",((.294,.240,.160),(.64,.503,.307),(.095,.185,.159),.48,.65),
+                                         [(body,dragon_scales),(head,None)])
+    _, relief_meshes, bake_relief=surface_bake(a,"Qilin flame bronze",
+        ((.293,.214,.139),(.554,.357,.188),(.102,.185,.141),.53,.65),
+        [(mesh,None) for mesh in (*mantle,finial)],tile=640)
+
+    def bake_textures():
+        bake_body()
+        bake_relief()
+
+    return a,body_meshes+relief_meshes,bake_textures
 
 
 def animate(rig):
