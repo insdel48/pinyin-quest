@@ -39,12 +39,13 @@ describe("冒险故事", () => {
     ];
     expect(keys.filter(k => !voices[k])).toEqual([]);
   });
-  test("每章有背景图、每个敌人有 3D 模型（缺了去 tools/blender/foes/ 补，或让 Codex 画背景）", () => {
+  test("每章有背景图，模型正好是小乐和 20 只神兽（神兽用 tools/blender-real/build.py 建，背景让 Codex 画）", () => {
     const need = [
       ...story.chapters.map(c => `/public/bg/${c.id}.jpg`),
-      ...enemies.map(e => `/public/models/foes/${e.id}.glb`),
-      "/public/models/kid.glb", "/public/models/foes/didi.glb", "/public/models/foes/fist.glb",
+      "/public/models/hero.glb", ...enemies.map(e => `/public/models/foes/${e.id}.glb`),
     ];
     expect(need.filter(f => !assets.has(f))).toEqual([]);
+    // 不再用的旧模型要删掉，不然会一直跟着发布
+    expect([...assets].filter(f => f.endsWith(".glb") && !need.includes(f))).toEqual([]);
   });
 });
