@@ -1,0 +1,9 @@
+{
+  "sockets": {"Core": ["Chest", [-1.16, 0, 0.75]], "Mouth": ["Jaw", [-1.54, 0, 1.43]]},
+  "armor": ["Chest", "Chest", "Spine"],
+  "feet": [],
+  "height": [2.27, 2.54],
+  "length": [2.97, 3.27],
+  "yaw": 34,
+  "distance": 7.3
+}
