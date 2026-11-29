@@ -4,6 +4,7 @@ import math
 import numpy as np
 
 from common import bone_parent, cord, sphere
+from beasts.bronze_mane import flame_lock, mane_finish
 from form import spiral_relief
 from kit import SHOULDER, armor, cast_union
 from materials import guardian_palette
@@ -13,7 +14,7 @@ from beasts.forms_ch2 import (KITE, SIDES, THUNDER, carved_lock, flowing_toolmar
 
 SCALE = (1, 1, .90)
 STUDIO_SIZE = 3.05
-CAMERAS = [("concept",(-.02,0,1.48),-.70,.038,4.64)]
+CAMERAS = [("concept",(-.02,0,1.48),-.64,.076,4.56)]
 HAZE = (("Front.L",(-.91,.77,2.29),(-.69,.84,2.48),(-.46,.80,2.60),.10),
         ("Spine",(.60,.57,2.30),(.83,.68,2.44),(1.02,.65,2.58),.10))
 LEGS = legs_from(
@@ -24,7 +25,8 @@ JOINTS = [(1.08,0,1.73),(-.68,0,1.87),(-1.18,0,2.02),(-1.62,0,2.10),
           (-1.65,0,1.97),(-2.03,0,1.81)]
 DETAILS = (
     swatch("Stone",(.206,.185,.166),.52,.62,"metal"),
-    swatch("Hammered mane",(.268,.213,.158),.54,.65,"metal"),
+    swatch("Hammered mane",(.345,.238,.152),.47,.67,"metal"),
+    swatch("Deep mane bronze",(.269,.229,.166),.58,.55,"metal"),
     swatch("Highlight",(.37,.295,.192),.51,.72,"metal"),
     swatch("Recess",(.077,.055,.052),.75,.32),
     swatch("Metal",(.461,.294,.205),.50,.68,"metal"),
@@ -52,8 +54,22 @@ def marks(x,y,z,nx,ny,nz):
     side=np.clip((abs(ny)-.16)*2.3,0,1)
     gold=trace(x,z,paths,.013)*side
     lip=trace(x,z,paths,.030)*side
-    grain,raised=flowing_toolmarks(x,y,z,nx,ny,nz,scale=2.85)
-    return np.maximum(.80*gold,.27*raised), 1.23*raised-1.30*grain+lip*.35-gold*.87
+    grain,raised=flowing_toolmarks(x,y,z,nx,ny,nz,scale=3.1)
+    scroll=np.zeros_like(x)
+    scroll_rim=np.zeros_like(x)
+    for px,pz,radius in ((-.93,1.31,.29),(-.11,1.41,.36),(.61,1.48,.32),(.92,1.13,.25),
+                         (-1.12,.72,.18),(1.25,.63,.16)):
+        dx=x-px
+        dz=(z-pz)*1.09
+        distance=np.hypot(dx,dz)
+        angle=np.arctan2(dz,dx)
+        phase=19*distance-1.65*angle+.41*np.sin(5*angle)
+        zone=np.clip((radius-distance)*13,0,1)*np.clip((distance-.035)*19,0,1)*side
+        scroll=np.maximum(scroll,(.5+.5*np.cos(phase))**6*zone)
+        scroll_rim=np.maximum(scroll_rim,(.5+.5*np.cos(phase-1.29))**5*zone)
+    crest=np.maximum(.70*raised,scroll_rim)
+    groove=np.maximum(.77*grain,scroll)
+    return np.maximum(.80*gold,.36*crest), 1.54*crest-1.78*groove+lip*.31-gold*.80
 
 
 def forehead_marks(x,y,z,nx,ny,nz):
@@ -105,45 +121,62 @@ def face(rig,a):
 
 
 def mane(rig,a):
-    for sign,label in SIDES:
-        mane=[]
-        for i in range(13):
-            t=i/12
-            x=-1.55+.24*t
-            y=.37+.333*math.sin(math.pi*t*.81)
-            z=2.66-1.10*t+.052*math.cos(i*2.2)
-            span=.52+.43*math.sin(t*math.pi)+.063*math.sin(i*3)
-            lift=.13+.115*math.cos(i*1.73)**2
-            path=[(x,sign*y*.80,z+.065),(x+.17,sign*(y+.022),z+.063),
-                  (x+span*.50,sign*(y+.072),z-.046),
-                  (x+span*.79,sign*(y+.093),z-.023),
-                  (x+span,sign*(y+.054),z+lift*.55),
-                  (x+span-.089,sign*(y+.017),z+lift)]
-            mane+=carved_lock("Swept bronze lock of the ox shoulder",path,.104+.022*math.sin(t*math.pi),
-                              a["Hammered mane"],(0,sign,.24),edge=a["Highlight"])
-        fixture(f"Thick sculpted mane over {label} shoulder",rig,"Neck",mane,ratio=.45)
+    # The crown sweeps down into a saddle of bronze, with its lower curls
+    # in front of the shoulder cuirass and the upper curls above its rim.
+    crown=[]
+    for i in range(9):
+        lane=(i-4)/4
+        y=.422*lane+.028*math.sin(i*2.7)
+        x=-1.65+.105*abs(lane)+.040*math.sin(i*1.9)
+        z=2.421+.106*(1-abs(lane))+.062*math.sin(i*2.02)
+        tip=.43+.242*math.sin(i*1.47)**2
+        swell=.072*math.sin(i*2.11+.41)
+        crown.append(flame_lock("Interlocking curls above the bison poll",[
+            (x,y,z), (x+.077,y*1.09,z+.168), (x+.200,y*1.16,z+.252+swell),
+            (x+tip*.59,y*1.25,z+.289+swell), (x+tip*.86,y*1.30,z+.279+swell*.6),
+            (x+tip,y*1.30,z+.327), (x+tip-.009,y*1.27,z+.404+swell*.5),
+            (x+tip-.117,y*1.23,z+.431+swell*.58),
+        ],.082+.018*(1-abs(lane)),a["Hammered mane"],(0,lane*.52,1)))
+    fixture("Swept bronze crown with turned hooks",rig,"Head",crown,ratio=.67)
 
-        dewlap=[]
-        for i in range(5):
-            x=-1.99+i*.092
-            y=sign*(.197+i*.044)
-            z=1.769+.050*i
-            path=[(x,y,z),(x+.036,y+sign*.064,z-.115),(x+.123,y+sign*.096,z-.195),
-                  (x+.232,y+sign*.096,z-.213),(x+.317,y+sign*.074,z-.137),
-                  (x+.301,y+sign*.053,z-.072)]
-            dewlap+=carved_lock("Folded bronze beard flame",path,.079,a["Hammered mane"],
-                               (-.28,sign,.1),edge=a["Highlight"])
-        fixture(f"Hanging beard {label}",rig,"Jaw",dewlap,ratio=.48)
-    crest=[]
-    for i in range(7):
-        y=(i-3)*.096
-        x=-1.60+.09*abs(i-3)/3
-        z=2.437+.052*math.cos(i*.81)
-        crest+=carved_lock("Broad flame of the bronze crest",
-            [(x,y,z),(x+.068,y,z+.16),(x+.182,y,z+.274),(x+.31,y+.029,z+.299),
-             (x+.44,y+.034,z+.346),(x+.41,y+.047,z+.426+.043*math.sin(i*2.13))],
-            .087+.012*(i%2),a["Hammered mane"],(0,0,1),edge=a["Highlight"])
-    fixture("Full swept bronze crest",rig,"Head",crest,ratio=.52)
+    for sign,label in SIDES:
+        shoulder=[]
+        for row,(root_z,root_y,span) in enumerate(((2.66,.36,.72),(2.43,.52,.74),(2.18,.47,.62))):
+            for i in range(5):
+                t=i/4
+                x=-1.58+.125*i-.062*row
+                y=root_y+.040*i+.033*math.cos(i*2.34+row)
+                z=root_z-.097*t+.065*math.sin(i*2.6+row)
+                length=span+.085*math.sin(i*2.0+row)
+                fall=(.105,.218,.314)[row]+.030*math.cos(i*1.73)
+                shoulder.append(flame_lock("Overlapping back-swept shoulder flame",[
+                    (x,sign*y,z), (x+length*.13,sign*(y+.092),z+.115),
+                    (x+length*.35,sign*(y+.205),z+.080),
+                    (x+length*.59,sign*(y+.222),z-fall*.47),
+                    (x+length*.83,sign*(y+.241),z-fall),
+                    (x+length,sign*(y+.217),z-fall+.019),
+                    (x+length+.040,sign*(y+.180),z-fall+.108),
+                    (x+length-.056,sign*(y+.152),z-fall+.190+.048*math.sin(i*1.74+row)),
+                ],.099-.016*row,a["Hammered mane" if (i+row)%4 else "Deep mane bronze"],(0,sign,.44)))
+        fixture(f"Layered bronze mantle on {label} shoulder",rig,"Neck",shoulder,ratio=.60)
+
+        beard=[]
+        for i in range(6):
+            x=-2.064+.105*i
+            y=.185+.058*i
+            z=1.77+.068*i
+            drop=.206+.143*math.sin(i*1.6)**2
+            beard.append(flame_lock("Dropped and recurved beard lock",[
+                (x,sign*y,z),(x+.013,sign*(y+.041),z-.093),
+                (x+.070,sign*(y+.093),z-drop*.84),
+                (x+.157,sign*(y+.121),z-drop),
+                (x+.242,sign*(y+.106),z-drop+.033),
+                (x+.286,sign*(y+.073),z-drop+.089),
+                (x+.264,sign*(y+.050),z-drop+.147),
+                (x+.208,sign*(y+.037),z-drop+.156),
+            ],.073+.009*(i%2),a["Hammered mane"],(-.26,sign,.27)))
+        fixture(f"Curled beard and lower neck {label}",rig,"Jaw",beard,ratio=.64)
+
     tassel=[]
     for i in range(5):
         y=.21+.087*math.cos(i*2.4)
@@ -173,7 +206,8 @@ def plates(rig,a,body):
 
 def sculpt(rig):
     a=guardian_palette("Kui bronze","bronze",details=DETAILS,
-                       customize=abraded_swatches("Metal","Claw","Rim","Inlay","Highlight","Hammered mane"))
+                       customize=mane_finish(abraded_swatches("Metal","Claw","Rim","Inlay","Highlight"),
+                                             {"Hammered mane","Deep mane bronze"}))
     body=torso(rig,a,LEGS,
         ([(-1.46,0,1.68),(-1.20,0,1.76),(-.81,0,1.78),(-.41,0,1.74),
           (.02,0,1.69),(.48,0,1.64),(.89,0,1.61),(1.27,0,1.66),(1.55,0,1.74)],
@@ -188,7 +222,7 @@ def sculpt(rig):
     plates(rig,a,body)
     body_colors=((.164,.158,.145),(.330,.258,.156),.54,.58,.71)
     return a,[body,head],lambda:sculpt_castings(a,"Kui bronze",
-        [(body,body_colors,marks),(head,body_colors,forehead_marks)],tile=1024)
+        [(body,body_colors,marks),(head,body_colors,forehead_marks)],tile=1024,relief_tint=.21)
 
 
 def animate(rig):
