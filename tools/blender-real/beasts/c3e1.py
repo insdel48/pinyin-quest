@@ -1,6 +1,7 @@
 """Chiwen: a jade fish body with an upturned bronze caudal blade."""
 import math
 
+import numpy as np
 from mathutils import Vector
 
 from common import bone_parent, cord, merge, mesh_object, simplify, skin, smooth_path, sphere
@@ -8,6 +9,7 @@ from form import spiral_relief
 from kit import armor, guardian_rig, joint_chain, rotation
 from materials import FAMILIES, guardian_palette
 from sculpt_bake import bake_sculpt
+from beasts.c3_metalwork import LOCK_METAL, crowned_mane, lock_finish, remove_stock_ruff
 from beasts.forms_ch3 import (LEAF, SIDES, WAVES, animal_head, animate_guardian,
                               bend_weights, blade, loft, mount, plated_ring, wave_relief)
 
@@ -24,6 +26,9 @@ TAIL_NAMES=("Tail.01","Tail.02","Tail.03","Tail.04")
 HAZE=(("Chest",(-.98,.31,.98),(-1.03,.46,1.21),(-.93,.54,1.35),.095),
       ("Spine",(.15,.50,.73),(.38,.58,.91),(.59,.52,1.02),.09))
 DETAILS=(
+    LOCK_METAL,
+    ("Verdigris scale joints",(.278,.414,.328),.57,.42,"metal",0),
+    ("Dorsal fan membrane",(.402,.308,.177),.55,.62,"bronze",0),
     ("Sea jade scales",(.210,.350,.306),.47,.20,"jade",0),
     ("Jade scale edges",(.307,.452,.363),.45,.27,"jade",0),
     ("Bronze flutes",(.34,.265,.167),.55,.62,"bronze",0),
@@ -75,6 +80,68 @@ def fin(rig,a,joint,name,root,contour,*,normal=(0,-1,0)):
     mount(rig,joint,name,parts,.64)
 
 
+def scale_and_lock_finish(label,base,orm,normal):
+    lock_finish(label,base,orm,normal)
+    if label!="Verdigris scale joints":
+        return
+    y,x=np.mgrid[-1:1:complex(len(base)),-1:1:complex(len(base))]
+    rad=np.hypot(x,y*.99)
+    brim=np.clip((rad-.51)*2.5,0,1)
+    powder=.5+.5*np.sin(37*x+4*np.cos(39*y))*np.cos(32*y+4*np.sin(42*x))
+    stain=np.clip(brim*(.34+.49*powder),0,.87)
+    base[:]=base*(1-stain[:,:,None])+np.array((.077,.208,.155))*stain[:,:,None]
+    burnish=np.exp(-((rad-.59)/.085)**2)*(.15+.25*powder)
+    base[:]+=burnish[:,:,None]*np.array((.197,.109,.042))
+    base[:]*=(.89+.18*powder)[:,:,None]
+    orm[:,:,0]*=1-.20*brim
+    orm[:,:,1]=np.clip(orm[:,:,1]+.16*brim-.22*burnish,0,1)
+
+
+def dorsal_fan(rig,a,x,z,height,index):
+    """Sculpt a folded fan with scalloped webbing and seven cast bone rays."""
+    root=Vector((x-.17,-.067,z-.087))
+    ribs=[]
+    sections=(.13,.27,.43,.60,.77,.90,1)
+    for i in range(7):
+        u=i/6
+        angle=1.64-1.27*u
+        reach=height*(1.00-.12*u+.055*math.sin(math.pi*u))
+        crest=root+Vector((reach*math.cos(angle),-.021-.040*math.sin(math.pi*u),
+                           reach*math.sin(angle)))
+        tip=crest+Vector((.103-.049*u,-.016+.044*u,-height*(.12-.04*u)))
+        path=[(root,.015,.016),
+              (root.lerp(crest,.31)+Vector((-.051,-.029,.021)),.020,.017),
+              (root.lerp(crest,.71)+Vector((-.044,-.046,.033)),.016,.014),
+              (crest,.012,.009),(tip,.002,.002)]
+        ribs.append(smooth_path(path,4))
+    rings=[]
+    for t in sections:
+        k=round(t*(len(ribs[0])-1))
+        ring=[]
+        for a0,b0 in zip(ribs,ribs[1:]):
+            a0,b0=Vector(a0[k][0]),Vector(b0[k][0])
+            for lane in range(3):
+                u=lane/3
+                p=a0.lerp(b0,u)
+                p=p.lerp(root,(.094*t**3)*math.sin(math.pi*u))
+                p.y+=.036*math.sin(math.pi*u)*math.sin(t*math.pi*.83)
+                ring.append(p)
+        rings.append(ring+[Vector(ribs[-1][k][0])])
+    count=len(rings[0])
+    nodes=[p for ring in rings for p in ring]
+    faces=[(j*count+i,j*count+i+1,(j+1)*count+i+1,(j+1)*count+i)
+           for j in range(len(rings)-1) for i in range(count-1)]
+    uv=[(i%count/(count-1),i//count/(len(rings)-1)) for f in faces for i in f]
+    parts=[mesh_object("Scalloped membrane of the folded dorsal fan",nodes,faces,
+              a["Dorsal fan membrane"],uv)]
+    for i,path in enumerate(ribs):
+        points=[Vector(p)+Vector((0,-.006,0)) for p,_,_ in path]
+        parts.append(loft("Tapering bronze bone ray with a recurved tip",points,
+              [(w,d) for _,w,d in path],a["Bronze gold rims" if i%2==0 else "Bronze flutes"],
+              sides=6,steps=1))
+    mount(rig,"Spine","Layered bronze dorsal fan "+str(index),parts,.59)
+
+
 def body_and_fins(rig,a):
     body=loft("Continuous jade body with rounded belly and tapered caudal peduncle",
               BODY,RADII,a["Sea jade scales"],sides=40,steps=5)
@@ -101,9 +168,9 @@ def body_and_fins(rig,a):
                 u=Vector((0,0,1)).cross(normal).normalized()
                 v=normal.cross(u).normalized()
                 scales.append(plated_ring(position-normal*.013,u*.094,v*.091,
-                    SCALE_OUTLINE,.047,a["Sea jade scales" if (i+row*2)%7 else "Jade scale edges"],
+                    SCALE_OUTLINE,.047,a["Verdigris scale joints"],
                     "Overlapping fitted jade scallop"))
-        skin(simplify(merge("Ordered hand-carved flank scales "+side,scales),.57),rig,weights)
+        skin(simplify(merge("Ordered hand-carved flank scales "+side,scales),.528),rig,weights)
         fin(rig,a,"Chest","Weight bearing ventral flipper "+side,(-.92,sign*.278,.53),
             [(-1.23,sign*.40,.045),(-1.03,sign*.67,.016),(-.56,sign*.79,.016),
              (-.76,sign*.61,.117),(-.89,sign*.48,.32)])
@@ -124,15 +191,10 @@ def body_and_fins(rig,a):
             radius=.019+.006*(i%3)
             bone_parent(sphere("Small carved bubble",(-1.32+i*.097,sign*(.38+(i%2)*.072),
                         1.12+i*.048+math.sin(i*3)*.045),(radius,)*3,a["Pearl droplets"],10,7),rig,"Chest")
-    for i,(x,_,z) in enumerate(BODY[1:8],1):
-        if i==1:
-            continue
-        top=z+RADII[i][1]
-        h=(.67,.60,.53,.36,.23,.12)[i-2]
-        points=[(x-.37,0,top-.095),(x-.26,-.025,top+h*.49),(x-.05,-.038,top+h*.83),
-                (x+.15,0,top+h*.91),(x+.285,.027,top+h*.90),(x+.176,-.014,top+h*.78),
-                (x+.110,-.057,top+h*.58),(x+.145,-.041,top+h*.28),(x+.24,0,top-.09)]
-        fin(rig,a,"Spine","Separate swept dorsal spine "+str(i),(x-.06,0,top-.11),points)
+    fin_profiles=((-.42,1.29,.94),(-.13,1.29,.81),(.17,1.21,.64),
+                  (.50,1.07,.49),(.78,.94,.36),(1.045,1.01,.25))
+    for i,(x,z,height) in enumerate(fin_profiles,1):
+        dorsal_fan(rig,a,x,z,height,i)
     fin(rig,a,"Tail.04","Upturned scimitar caudal fin",(1.34,0,1.14),
         [(1.23,0,1.47),(1.02,0,1.65),(.86,0,1.74),(1.03,0,1.79),(1.22,0,1.77),
          (1.20,0,1.96),(1.04,0,2.22),(.83,0,2.35),(1.19,0,2.28),
@@ -186,11 +248,14 @@ def plating(rig,a):
 
 
 def sculpt(rig):
-    a=guardian_palette("Chiwen","jade",size=1024,details=DETAILS)
+    a=guardian_palette("Chiwen","jade",size=1024,details=DETAILS,customize=scale_and_lock_finish)
     body=body_and_fins(rig,a)
     neck=gill_neck(rig,a)
     head=animal_head(rig,a,(-.752,0,1.641),(1.02,1.29,.93),"fish","Sea jade scales",
                      "Bronze gold rims","Bronze flutes","Bronze flutes",ruff=1.14)
+    remove_stock_ruff(rig)
+    crowned_mane(rig,a,(-.752,0,1.64),(1.02,1.22,.98),
+                 reach=.49,width=.071,rows=(10,8),ratio=.46)
     plating(rig,a)
     def bake():
         FAMILIES["chiwen jade"]=((.185,.32,.278),(.455,.56,.42),(.054,.104,.086),.46,.22)
