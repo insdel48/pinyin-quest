@@ -4,12 +4,13 @@ import math
 import numpy as np
 from mathutils import Vector
 
-from common import cord, skin
+from common import skin, smooth_path
 from kit import armor, guardian_rig, joint_chain, leg_names, rotation, transition
 from materials import FAMILIES, guardian_palette
 from sculpt_bake import bake_sculpt
+from beasts.c3_metalwork import LOCK_METAL, crowned_mane, lock, lock_finish, remove_stock_ruff
 from beasts.forms_ch3 import (LEAF, SIDES, WAVES, animal_head, animate_guardian,
-                              articulated_body, bend_weights, flame_lock, loft, mount, wave_relief)
+                              articulated_body, bend_weights, loft, mount, wave_relief)
 
 STUDIO_SIZE=2.44
 SCALE=(1,1,.95)
@@ -28,10 +29,12 @@ TAIL_NAMES=tuple("Tail.%02d"%i for i in range(1,len(TAIL)))
 HAZE=(("Chest",(-.77,.34,1.287),(-.54,.45,1.49),(-.28,.50,1.65),.10),
       ("Spine",(.39,.248,1.38),(.61,.34,1.53),(.79,.39,1.61),.091))
 DETAILS=(
+    LOCK_METAL,
     ("Sea green dark cast",(.182,.278,.249),.63,.56,"bronze",0),
     ("Wave copper",(.33,.232,.155),.49,.68,"bronze",0),
     ("Hammered brass",(.507,.346,.190),.44,.65,"metal",0),
     ("Copper engraving",(.277,.158,.093),.61,.57,"metal",0),
+    ("Cloud relief bronze",(.393,.338,.232),.54,.63,"bronze",0),
     ("Blue-green wire",(.264,.408,.363),.51,.60,"bronze",0),
 )
 FINISH=("Wave copper","Copper engraving","Hammered brass","Horn and talons")
@@ -64,41 +67,46 @@ def casting(rig,a):
 
 
 def ruff_and_tail(rig,a):
-    for s,side in SIDES:
+    for sign,side in SIDES:
         strands=[]
-        for row,count in enumerate((8,7)):
+        for tier,count in enumerate((9,7)):
             for i in range(count):
                 t=i/(count-1)
-                x=-.795+.085*row+.10*t
-                y=s*(.127+.094*row+.094*math.sin(t*math.pi))
-                z=2.071-.766*t+.032*row
-                reach=.42+.10*row+.15*math.sin(t*math.pi)+.073*math.cos(i*2.1)
-                end=(x+reach,y+s*(.15+.026*row),z+.027-.14*t+.067*math.cos(i*2.74))
-                path=[(x,y,z),(x+.16,y+s*.112,z+.050+.029*math.sin(i*2)),(x+reach*.62,y+s*.18,z-.020),end]
-                width=.088+.013*math.sin(i*2.8)
-                strands.append(flame_lock("Overlapping carved crest of the bronze ruff",path,width,
-                    a,"Wave copper",(0,s,.16),
-                    curl=1 if i%4 else -.85,radius=.089+.023*math.sin(i*2.3)))
-        mount(rig,"Neck","Layered water-wave bronze ruff "+side,strands,.53)
+                phase=i*2.63+tier*1.77
+                x=-.816+.082*t+.119*tier
+                y=sign*(.153+.090*t+.047*tier)
+                z=2.013-.712*t+.058*tier
+                reach=.42+.14*math.sin(t*math.pi)+.076*tier+.052*math.cos(phase)
+                roll=(.115+.072*math.sin(phase)**2)*(-1 if (i+2*tier)%5 in (1,4) else 1)
+                points=[(x,y,z),(x+.22*reach,y+sign*.08,z+.06),
+                        (x+.43*reach,y+sign*.153,z-.031),
+                        (x+.76*reach,y+sign*.168,z-.088+.029*math.cos(phase)),
+                        (x+reach,y+sign*.141,z-.084+roll*.50),
+                        (x+reach*1.067,y+sign*.104,z-.054+roll*.99),
+                        (x+reach*.824,y+sign*.090,z-.032+roll*1.269)]
+                strands.append(lock("Rolled neck mantle lock",points,
+                    .071+.012*math.cos(phase),a,(0,sign,.16)))
+        mount(rig,"Neck","Layered cast bronze neck mantle "+side,strands,.45)
     tail=loft("Tapered wolf tail",TAIL,[(.13,.14),(.120,.126),(.10,.10),(.088,.095),
         (.061,.077),(.009,.015)],a["Wave copper"],sides=22)
     skin(tail,rig,bend_weights(TAIL,TAIL_NAMES))
-    for tier,count in enumerate((6,7)):
-        strands=[]
+    strands=[]
+    for tier,count in enumerate((7,6)):
         for i in range(count):
-            t=i/(count-1)
-            phase=i*2.41+tier*.83
-            x=1.052+.175*t-.105*tier
-            y=.045+.152*math.sin(phase)
-            z=1.365+.099*math.cos(phase)
-            dx=.57+.12*tier+.12*math.cos(phase+.63)
-            bend=.095*math.cos(phase)
-            path=[(x,y,z),(x+dx*.27,y+.029,z+.027+bend*.34),
-                  (x+dx*.64,y+.054,z-.102+bend), (x+dx,y+.084,z-.054+bend*.83)]
-            strands.append(flame_lock("Broad curling cast tail lock",path,.088+.018*math.cos(phase),
-                            a,"Wave copper",(0,-1,.17),curl=1 if i%3 else -.85,
-                            radius=.103+.021*math.cos(phase)))
-        mount(rig,TAIL_NAMES[2],"Layered bronze wave tail tier "+str(tier+1),strands,.48)
+            phase=i*2.41+tier*.97
+            x=1.068+.14*(i/(count-1))-.074*tier
+            y=.054+.136*math.sin(phase)
+            z=1.365+.127*math.cos(phase)
+            reach=.58+.090*tier+.13*math.cos(phase+.63)
+            rise=(.177+.105*math.sin(phase)**2)*(-1 if (i+tier)%5 in (0,3) else 1)
+            points=[(x,y,z),(x+.19*reach,y+.025,z+.046),
+                    (x+.43*reach,y+.061,z-.013),(x+.68*reach,y+.083,z-.101),
+                    (x+.91*reach,y+.081,z-.073+rise*.47),
+                    (x+reach,y+.057,z-.056+rise*.91),
+                    (x+.797*reach,y+.024,z-.023+rise*1.23)]
+            strands.append(lock("Tapered S curl following the tail brush",points,.070+.012*math.cos(phase),
+                                a,(0,-1,.24)))
+    mount(rig,TAIL_NAMES[2],"Overlapping bronze tail flame locks",strands,.55)
 
 
 def plating(rig,a,body):
@@ -110,28 +118,41 @@ def plating(rig,a,body):
         position=knee.lerp(ankle,.22)+Vector((-.085,s*.036,.018))
         armor(rig,a,i,joint,position,(-s*.127,-.096,s*.028),(.052,0,.325),LEAF,.064,
               WAVES,finish=FINISH,detail=.77,depth_scale=.73)
-        for x,z,radius,joint in ((-.535,1.36,.207,"Chest"),(.36,1.45,.157,"Spine"),
-                                 (.69,1.36,.199,"Spine"),(-.54,1.04,.117,"Front."+side),
-                                 (.61,.99,.117,"Hind."+side)):
-            pieces=[]
-            for offset in (0,.037,.072):
-                path=[]
-                for k in range(36):
-                    t=k/35
-                    r=(radius-offset)*(.96-.77*t)
-                    angle=math.tau*1.13*t-1.3
-                    u=x+r*math.cos(angle)
-                    v=z+r*math.sin(angle)*.84
-                    hit,p,n,_=body.ray_cast((u,s*1.4,v),(0,-s,0),distance=1.4)
-                    if hit and abs(n.y)>.24:
-                        path.append(p+n*.006)
-                if len(path)>7:
-                    pieces.append(cord("Sunken bronze wave seam",path,.010,a["Copper engraving"],5))
-                    pieces.append(cord("Worn ridge beside the sea-wave seam",[
-                        point+Vector((0,s*.004,.008)) for point in path],.006,
-                        a["Blue-green wire"],5))
-            if pieces:
-                mount(rig,joint,"Layered tidal engraving "+side,pieces,.44)
+        for x,z,radius,joint in ((-.52,1.38,.227,"Chest"),(.01,1.48,.211,"Spine"),
+                                 (.56,1.38,.249,"Spine"),(-.55,.96,.116,"Front."+side),
+                                 (.68,.93,.132,"Hind."+side)):
+            cloud_relief(rig,a,body,s,joint,x,z,radius)
+
+
+def cloud_relief(rig,a,body,sign,joint,x,z,size):
+    paths=[
+        [(-1.08,-.49),(-.84,-.18),(-.50,-.13),(-.38,.04),(-.61,.34),(-.49,.64),
+         (-.15,.77),(.12,.61),(.13,.32),(-.07,.23),(-.25,.35),(-.13,.49)],
+        [(-.35,.01),(.04,.01),(.29,.17),(.41,.46),(.66,.57),(.92,.37),(.94,.12),
+         (.72,-.031),(.54,.10),(.62,.26)],
+        [(-.97,-.51),(-.65,-.47),(-.42,-.35),(-.17,-.35),(.064,-.49),
+         (.42,-.51),(.77,-.38),(.98,-.17)],
+    ]
+    pieces=[]
+    for line in paths:
+        projected=[]
+        trace=smooth_path([((u,0,v),1,1) for u,v in line],2)
+        for (u,_,v),_,_ in trace:
+            hit,p,n,_=body.ray_cast((x+u*size,sign*1.4,z+v*size),
+                                     (0,-sign,0),distance=1.4)
+            if hit and abs(n.y)>.26:
+                projected.append((p,n))
+        if len(projected)<.82*len(trace):
+            continue
+        widths=[.28+.72*max(0,math.sin(math.pi*i/(len(projected)-1)))**.48 for i in range(len(projected))]
+        pieces.append(loft("Recessed broad cloud border",[p+n*.006 for p,n in projected],
+                          [(size*.042*w,size*.121*w) for w in widths],
+                          a["Blue-green wire"],sides=7,steps=1))
+        pieces.append(loft("Broad worn cloud relief crest",[p+n*.019 for p,n in projected],
+                          [(size*.050*w,size*.094*w) for w in widths],
+                          a["Cloud relief bronze"],sides=8,steps=1))
+    if pieces:
+        mount(rig,joint,"Raised double-cloud scroll on the cast bronze",pieces,.52)
 
 
 def incisions(x,y,z,nx,ny,nz):
@@ -143,10 +164,13 @@ def incisions(x,y,z,nx,ny,nz):
 
 
 def sculpt(rig):
-    a=guardian_palette("Chaofeng","bronze",size=1024,details=DETAILS)
+    a=guardian_palette("Chaofeng","bronze",size=1024,details=DETAILS,customize=lock_finish)
     body,neck=casting(rig,a)
     head=animal_head(rig,a,(-.766,0,1.879),(.91,.82,.76),"wolf","Sea green dark cast",
                      "Hammered brass","Horn and talons","Wave copper",ruff=1.13)
+    remove_stock_ruff(rig)
+    crowned_mane(rig,a,(-.766,0,1.879),(.91,.86,.80),
+                 reach=.51,width=.079,rows=(10,7),ratio=.47)
     ruff_and_tail(rig,a)
     plating(rig,a,body)
     def bake():
