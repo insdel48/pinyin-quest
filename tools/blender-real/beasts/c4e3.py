@@ -6,6 +6,7 @@ from form import fluted_ribbon, spiral_relief
 from kit import DOME, armor, joint_chain, profile, violet_eye
 from materials import guardian_palette
 from beasts import forms_ch4 as form
+from beasts import forms_ch4_detail as detail
 
 SCALE = .89
 STUDIO_SIZE = 2.56
@@ -22,13 +23,13 @@ TRUNK = (
      (.292,.312),(.334,.352),(.270,.285),(.069,.095)],
 )
 NECK = (
-    [(-.65,0,1.31),(-.77,0,1.63),(-.91,0,1.90),(-1.04,0,2.19),(-1.16,0,2.41)],
-    [(.226,.218),(.270,.327),(.221,.264),(.156,.190),(.095,.114)],
+    [(-.64,0,1.32),(-.80,0,1.62),(-.92,0,1.89),(-.968,0,2.162),(-1.083,0,2.418)],
+    [(.254,.272),(.312,.353),(.255,.326),(.201,.252),(.123,.153)],
 )
 TAIL = [(1.025,0,1.60),(1.24,-.034,1.59),(1.47,-.09,1.66),(1.61,-.119,1.63),(1.73,-.14,1.57)]
 FINISH = ("Patinated turquoise","Cast crease","Golden lip","Golden lip")
 CAMERAS = [
-    ("concept",(.20,0,1.275),-.71,.059,3.33),
+    ("concept",(.134,0,1.338),-.70,.065,3.48),
     ("head",(-1.10,0,2.04),-.68,.07,1.70),
     ("side",(.25,0,1.27),-.15,.044,3.83),
 ]
@@ -56,32 +57,32 @@ def skeleton(root):
 def equine_head(rig,a):
     body = a["Foundry bronze"]
     parts = [
-        sphere("Broad frontal bone and poll",(-1.162,0,2.402),(.212,.201,.174),body,26,15,
-               rotation=(0,.20,0)),
-        sphere("Wide equine cheek and masseter",(-1.149,0,2.249),(.191,.183,.204),body,24,14,
-               rotation=(0,.26,0)),
-        form.shape("Straight nasal bone, premaxilla and wide blunt muzzle",
-            [(-1.09,0,2.424),(-1.251,0,2.395),(-1.340,0,2.312),(-1.431,0,2.220),
-             (-1.518,0,2.127),(-1.570,0,2.081),(-1.610,0,2.062)],
-            [(.125,.132),(.170,.136),(.135,.117),(.111,.103),
-             (.105,.091),(.119,.086),(.094,.068)],body,sides=28),
+        sphere("Broad horse forehead and poll",(-1.103,0,2.406),(.234,.209,.179),body,26,15,
+               rotation=(0,.18,0)),
+        sphere("Jaw hinge and prominent masseter",(-1.171,0,2.264),(.217,.200,.198),body,26,15,
+               rotation=(0,.33,0)),
+        form.shape("Long straight nasal bridge with broad blunt nose",
+            [(-1.130,0,2.463),(-1.270,0,2.424),(-1.390,0,2.329),(-1.515,0,2.232),
+             (-1.650,0,2.126),(-1.713,0,2.075),(-1.761,0,2.065),(-1.783,0,2.060)],
+            [(.133,.129),(.175,.137),(.156,.120),(.129,.105),
+             (.112,.101),(.122,.101),(.099,.078),(.056,.043)],body,sides=28),
     ]
     face = form.cast_union("Equine head with long nose and broad jowl",parts,body,.008,4500)
     bone_parent(face,rig,"Head")
     pieces = []
     jaw = form.shape("Angled mandible, chin and lower lip",
-        [(-1.092,0,2.281),(-1.168,0,2.155),(-1.289,0,2.104),(-1.454,0,2.029),(-1.598,0,2.017)],
-        [(.147,.094),(.147,.079),(.119,.065),(.111,.060),(.089,.047)],
+        [(-1.105,0,2.284),(-1.176,0,2.145),(-1.346,0,2.086),(-1.578,0,1.991),(-1.744,0,1.993)],
+        [(.153,.104),(.170,.107),(.136,.089),(.115,.073),(.095,.048)],
         a["Foundry bronze"],sides=20)
     bone_parent(jaw,rig,"Jaw")
     for sign,_ in form.SIDES:
-        violet_eye(rig,a,(-1.271,sign*.191,2.367),sign,"Head","Golden lip","Mouth interior",size=.84)
-        pieces.append(sphere("Flared oval horse nostril",(-1.577,sign*.105,2.095),(.044,.022,.031),
+        violet_eye(rig,a,(-1.277,sign*.205,2.376),sign,"Head","Golden lip","Mouth interior",size=.84)
+        pieces.append(sphere("Flared oval horse nostril",(-1.707,sign*.116,2.109),(.052,.023,.038),
             a["Mouth interior"],18,10,rotation=(0,-.44,sign*.22)))
-        pieces.append(form.cord("Muzzle seam",[(-1.624,0,2.031),(-1.609,sign*.097,2.021),
-            (-1.554,sign*.120,2.014),(-1.495,sign*.114,2.037)],.009,a["Mouth interior"],7,3))
-        rim = [(-1.615,sign*.098,2.077),(-1.594,sign*.118,2.123),
-               (-1.562,sign*.121,2.134),(-1.532,sign*.109,2.105)]
+        pieces.append(form.cord("Muzzle seam",[(-1.769,0,2.005),(-1.745,sign*.104,2.003),
+            (-1.677,sign*.126,1.992),(-1.603,sign*.117,2.023)],.009,a["Mouth interior"],7,3))
+        rim = [(-1.751,sign*.101,2.087),(-1.723,sign*.128,2.143),
+               (-1.685,sign*.133,2.150),(-1.652,sign*.114,2.118)]
         pieces.append(form.cord("Flared nostril rim on the muzzle",rim,.009,
                                 a["Burnished muzzle"],7,3))
         plane = profile([(-1.342,sign*.119,2.307),(-1.284,sign*.153,2.296),
@@ -89,8 +90,8 @@ def equine_head(rig,a):
             [(.006,.007),(.013,.018),(.019,.024),(.002,.004)])
         pieces.append(fluted_ribbon("Zygomatic arch above the masseter",plane,a["Old gilding"],
                                    normal=(0,sign,.16),sides=8))
-        ear = profile([(-1.195,sign*.102,2.491),(-1.188,sign*.146,2.586),
-                       (-1.193,sign*.170,2.676),(-1.229,sign*.182,2.730)],
+        ear = profile([(-1.151,sign*.132,2.524),(-1.139,sign*.164,2.599),
+                       (-1.149,sign*.185,2.658),(-1.170,sign*.185,2.702)],
                        [(.032,.051),(.041,.066),(.023,.041),(.001,.004)])
         pieces.append(fluted_ribbon("Pointed horse ear",ear,a["Foundry bronze"],normal=(-1,sign*.38,0)))
         inner = [(Vector(p)+Vector((-.027,0,0)),d*.49,w*.59) for p,d,w in ear]
@@ -100,53 +101,42 @@ def equine_head(rig,a):
 
 
 def cloud_wings(rig,a):
-    """Stack long flight vanes, rounded coverts and engraved front scrolls."""
+    """Four overlapping rows with the long flight feathers exposed below the coverts."""
+    rows = ((11,.58,.099,-.12),(10,.43,.088,-.006),(9,.33,.078,.095),(7,.24,.067,.165))
     for sign,side in form.SIDES:
         shift = .10 if sign>0 else 0
-        for segment in (1,2):
-            parts = []
-            first,last = (0,6) if segment==1 else (5,12)
-            for j in range(first,last):
-                t = j/11
-                x = -.40+1.45*t+shift*.42
-                y = sign*(.39+.37*t+shift*.37)
-                z = 1.58+.70*t**1.24+shift
-                length = .53+.12*t
-                lift = .10+.39*t*t
-                base = [(x-.18,y-sign*.080,z+.102),(x+.02,y,z-.056),
-                        (x+.41*length,y+sign*.068,z-.099),
-                        (x+.76*length,y+sign*.100,z+.10*lift),
-                        (x+.97*length,y+sign*.106,z+.60*lift),
-                        (x+.92*length,y+sign*.088,z+.89*lift),
-                        (x+.79*length,y+sign*.073,z+lift)]
-                parts.append(form.flame_lock("Broad primary copper feather",base,
-                    [(.023,.075),(.039,.119),(.050,.130),(.030,.103),(.021,.074),(.012,.042),(.002,.004)],
-                    a["Wing copper" if j%4 else "Dark wing groove"],normal=(0,sign,.28),
-                    sides=12,steps=2,fluting=.07))
-            for j in range(first,last-1):
-                t = j/11
-                x = -.45+1.34*t+shift*.42
-                y = sign*(.485+.33*t+shift*.37)
-                z = 1.71+.81*t**1.42+shift
-                parts.append(form.flame_lock("Layered copper cloud covert",
-                    [(x-.10,y-sign*.070,z-.026),(x+.057,y,z-.105),
-                     (x+.208,y+sign*.053,z-.111),(x+.305,y+sign*.073,z-.033),
-                     (x+.346,y+sign*.066,z+.065),(x+.279,y+sign*.044,z+.114)],
-                    [(.023,.061),(.034,.100),(.050,.112),(.040,.085),(.021,.049),(.002,.003)],
-                    a["Wing copper" if j%3 else "Dark wing groove"],normal=(0,sign,.26),
-                    sides=12,steps=2,fluting=.10))
-            bone = f"Wing.{side}.{segment}"
-            leaf = form.simplify(form.merge(f"Overlapping cloud vanes {side} {segment}",parts),.63)
-            stations = ((-.12,1.663,.128),(.168,1.78,.126),(.411,1.889,.10)) if segment==1 else (
-                (.65,1.982,.114),(.920,2.127,.115),(1.164,2.321,.090))
-            scrolls = []
-            for x,z,radius in stations:
-                scroll = form.projected_scroll(leaf,sign,x,z+shift,radius,.012,a["Golden lip"])
-                if scroll is not None:
-                    scrolls.append(scroll)
-            bone_parent(leaf,rig,bone)
-            if scrolls:
-                form.attach(rig,bone,f"Raised wing scrolls {side} {segment}",scrolls)
+        segments = [[],[]]
+        for layer,(count,length,width,rise) in enumerate(rows):
+            for i in range(count):
+                t = i/(count-1)
+                x = -.51+1.44*t-.06*layer-.62*shift
+                y = sign*(.29+.46*t+.045*layer)
+                z = 1.669+.626*t**1.37+rise+shift
+                lift = .086+.129*t
+                points = [(x-.092,y-sign*.046,z+.095),
+                    (x+.15*length,y,z-.073),
+                    (x+.56*length,y+sign*.047,z-.073+lift*.40),
+                    (x+.89*length,y+sign*.058,z+.027+lift*.44),
+                    (x+length,y+sign*.045,z+.045+lift*.76),
+                    (x+.77*length,y+sign*.036,z+.044+lift)]
+                sizes = [(.008,width*.32),(.017,width*.82),(.023,width),
+                         (.017,width*.84),(.009,width*.46),(.002,.002)]
+                mat = ("Dark wing groove","Wing copper","Wing copper","Wing gilding")[layer]
+                segments[int(t>.46)].append(form.flame_lock("Thin swept cloud feather",points,sizes,
+                    a[mat],normal=(0,sign,.20),sides=8,steps=2,fluting=.06))
+        for j,parts in enumerate(segments,1):
+            bone = f"Wing.{side}.{j}"
+            metal = form.simplify(form.merge(f"Four tier copper wing {side} {j}",parts),.70)
+            centers = ((-.31,1.71,.092),(-.055,1.84,.105),(.174,1.943,.093)) if j==1 else (
+                (.55,2.103,.100),(.81,2.256,.099),(.995,2.413,.086))
+            relief = []
+            for x,z,r in centers:
+                coil = form.projected_scroll(metal,sign,x-.62*shift,z+shift,r,.012,a["Golden lip"])
+                if coil is not None:
+                    relief.append(coil)
+            bone_parent(metal,rig,bone)
+            if relief:
+                form.attach(rig,bone,f"Chased cloud relief {side} {j}",relief)
 
 
 def tail_tresses(rig,a):
@@ -159,17 +149,17 @@ def tail_tresses(rig,a):
         [(1.16,1.51),(1.36,1.56),(1.56,1.528),(1.79,1.401),(1.935,1.36),(1.990,1.461),(1.943,1.512)],
         [(1.20,1.48),(1.40,1.48),(1.55,1.411),(1.69,1.278),(1.821,1.214),(1.922,1.238),(1.918,1.326)],
     ]
-    for layer in range(2):
+    for layer in range(3):
         pieces = []
         for i,outline in enumerate(crests):
-            y = -.104+.048*i-.172*layer
-            points = [(x-.042*layer,y-.134*j/6,z-.037*layer)
-                      for j,(x,z) in enumerate(outline)]
-            pieces.append(form.flame_lock("Curled bronze horsehair lock",points,
-                [(.031,.065),(.054,.097),(.055,.092),(.044,.069),
-                 (.026,.043),(.016,.028),(.002,.003)],
-                 a[("Mane bronze","Mane crest","Wing copper")[(i+layer)%3]],normal=(0,-1,.13)))
-        form.attach(rig,f"Tail.01.{layer+2}",f"Heavy recurved horsehair {layer+1}",pieces,.67)
+            y = -.074+.041*i-.116*layer
+            points = [(x-.054*layer,y-.111*j/4,z-.046*layer)
+                      for j,(x,z) in enumerate(outline[:5])]
+            pieces.append(detail.hooked_lock("S and C locks of the horse tail",points,
+                [(.023,.041),(.048,.072),(.050,.067),(.033,.049),(.017,.031)],
+                a[("Mane bronze","Mane crest","Mane base")[(i+layer)%3]],(0,-1,.14),
+                radius=.072+.018*((i+layer)%3),bend=(-.2,-.15,1 if i%4!=2 else -1),angle=173))
+        form.attach(rig,f"Tail.01.{min(4,layer+2)}",f"Curled horsehair layer {layer+1}",pieces,.67)
 
 
 def horse_armor(rig,a):
@@ -196,13 +186,22 @@ def horse_armor(rig,a):
     for label,points in LEGS.items():
         x,y,_ = points[-1]
         sign = 1 if y>0 else -1
-        clouds = []
-        for i in range(4):
-            px = x-.115+.091*i
-            pz = .042+.015*(i%2)
+        hoof = form.sweep("Round hoof and coronet",
+            [((x+.037,y,.004),.083,.118),((x+.040,y,.022),.090,.118),
+             ((x+.061,y,.096),.077,.101),((x+.079,y,.123),.073,.085),
+             ((x+.086,y,.139),.073,.080),((x+.090,y,.155),.064,.071)],
+            a["Wing gilding"],20,normal=(0,1,0))
+        crown = form.sweep("Raised gold coronet band",
+            [((x+.079,y,.116),.073,.084),((x+.080,y,.120),.079,.090),
+             ((x+.087,y,.137),.077,.083),((x+.089,y,.143),.069,.077)],
+            a["Golden lip"],18,normal=(0,1,0))
+        clouds = [hoof,crown]
+        for i in range(2):
+            px = x+.082+.090*i
+            pz = .039+.009*i
             py = y+sign*(.099+.011*(i%2))
             clouds.append(sphere("Low cast cloud beneath the hoof",(px,py-sign*.030,pz),
-                (.078,.070,.043),a["Wing copper"],13,9))
+                (.062,.055,.035),a["Wing copper"],13,9))
             clouds.append(spiral_relief("Gilt wind curls on copper cloud",
                 (px,py+sign*.014,pz+.003),((sign,0,0),(0,0,1)),.045,.006,1.20,.011,a["Golden lip"]))
         form.attach(rig,form.leg_names(label)[2],"Spiral copper cloud "+label,clouds,.56)
@@ -215,12 +214,14 @@ def sculpt(rig):
         ("Cast crease",(.114,.176,.148),.76,.52,"bronze",0),
         ("Wing copper",(.451,.327,.221),.54,.68,"metal",0),
         ("Mane crest",(.51,.356,.220),.43,.72,"metal",0),
+        ("Wing gilding",(.50,.375,.224),.55,.73,"metal",0),
+        ("Mane base",(.391,.253,.158),.58,.71,"metal",0),
+        ("Mane recess",(.258,.185,.116),.69,.57,"metal",0),
         ("Dark wing groove",(.281,.299,.222),.61,.56,"metal",0),
-    ),customize=form.flame_finish)
-    body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Foundry bronze"],a["Old gilding"],horse=True,strong=1.12)
+    ),customize=detail.chased_finish)
+    body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Foundry bronze"],a["Old gilding"],horse=True,strong=1.17)
     face = equine_head(rig,a)
-    form.ruff(rig,a,-1.14,2.565,("Mane bronze","Wing copper","Mane crest"),
-              reach=.70,spread=.34,horse=True)
+    detail.curled_mane(rig,a,(-1.067,2.487),reach=.72,spread=.36,horse=True)
     cloud_wings(rig,a)
     tail_tresses(rig,a)
     horse_armor(rig,a)

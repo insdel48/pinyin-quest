@@ -6,6 +6,7 @@ from mathutils import Vector
 from kit import DOME, armor, shield
 from materials import guardian_palette
 from beasts import forms_ch4 as form
+from beasts import forms_ch4_detail as detail
 
 SCALE = .96
 STUDIO_SIZE = 2.52
@@ -134,9 +135,9 @@ def gate_mask(a, sign):
 
 def sculpt(rig):
     a = guardian_palette("Bi'an","sandstone",details=(
-        ("Mane recess",(.331,.224,.124),.73,.05,"sandstone",0),
-        ("Mane base",(.536,.387,.247),.66,.07,"sandstone",0),
-        ("Mane crest",(.631,.485,.314),.57,.09,"sandstone",0),
+        ("Mane recess",(.279,.193,.113),.73,.18,"metal",0),
+        ("Mane base",(.437,.310,.177),.64,.26,"metal",0),
+        ("Mane crest",(.587,.444,.258),.53,.35,"metal",0),
         ("Mouth interior",(.077,.037,.029),.83,.03,"leather",0),
         ("Tiger cheek stone",(.73,.562,.36),.77,.05,"sandstone",0),
         ("Seal sandstone",(.67,.411,.173),.75,.04,"sandstone",0),
@@ -144,30 +145,34 @@ def sculpt(rig):
         ("Black bronze",(.255,.221,.174),.50,.79,"bronze",0),
         ("Old bronze trim",(.54,.389,.191),.45,.71,"metal",0),
         ("Iron black",(.147,.100,.073),.70,.35,"bronze",0),
+        ("Scale bronze sandstone",(.411,.288,.151),.70,.16,"sandstone",0),
+        ("Scale lip",(.512,.373,.191),.65,.20,"sandstone",0),
         ("Stone fang",(.81,.70,.52),.53,.05,"sandstone",0),
-    ),customize=form.flame_finish)
+    ),customize=detail.chased_finish)
     body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Body"],a["Black bronze"],strong=1.49)
     face = form.feline(rig,a,(-1.25,0,1.997),(1.16,1.22,1.04),"Body","Tiger cheek stone",
                        "Iron black","Stone fang",ear_height=.087,gape=.066)
-    form.ruff(rig,a,-1.28,2.29,("Mane recess","Mane base","Mane crest"),reach=.75,spread=.56)
+    detail.curled_mane(rig,a,(-1.23,2.28),reach=.78,spread=.53)
+    detail.scale_relief(rig,body,a)
     tail = form.tail_skin(rig,0,TAIL,TAIL_SIZE,a["Body"],facets=.04)
     spine_blades(rig,a)
     tail_crest(rig,a)
     chest = (-1.09,0,1.414)
     u,v = (0,-.406,0),(-.072,0,.378)
     armor(rig,a,1,"Chest",chest,u,v,form.SQUARE,.162,[],
-          form.meander(a,chest,u,v,.162,"Sand seal relief"),finish=FINISH,detail=.81)
+          detail.square_fret(a,chest,u,v,.162,"Sand seal relief",paired=True),finish=FINISH,detail=.81)
     for i,(sign,side) in enumerate(form.SIDES,2):
         x = -.78 if sign == 1 else -.82
         wrist = (x-.057,sign*.435,.457)
         u,v = (-sign*.184,-.169,.009),(.028,-sign*.081,.277)
         armor(rig,a,i,"FrontShin."+side,wrist,u,v,form.SQUARE,.120,[],
-              form.meander(a,wrist,u,v,.120,"Sand seal relief"),finish=FINISH,detail=.78)
+              detail.square_fret(a,wrist,u,v,.120,"Sand seal relief",paired=False),finish=FINISH,detail=.78)
         shield(rig,a,"Forged tiger mask "+side,"Front."+side,(-.73,sign*.585,1.50),
                (-sign*.216,-.106,0),(-.039,-sign*.073,.219),DOME,.097,"mask",
                gate_mask(a,sign),finish=MASK,detail=.76,depth_scale=.82)
-    return a,[body,face,tail],lambda: form.bake_cast(a,"Bi'an",
-        [(body,dragon_marks),(face,form.tiger_face),(tail,tail_marks)],"scaled sandstone",tile=768)
+    return a,[body,face,tail],lambda: detail.inlaid_bake(a,"Bi'an",
+        [(body,dragon_marks,None),(face,form.tiger_face,None),(tail,tail_marks,None)],
+        ((.372,.260,.145),(.626,.465,.258),(.150,.104,.061),.73,.13))
 
 
 def animate(rig):
