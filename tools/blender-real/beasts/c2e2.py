@@ -5,9 +5,9 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from common import bone_parent, cord, sphere, surface
-from form import feather_row
+from common import bone_parent, cord, smooth_path, sphere, surface, sweep
 from kit import cast_union
+from beasts.bronze_mane import flame_lock, mane_finish
 from materials import guardian_palette
 from beasts.forms_ch2 import (SIDES, carved_lock, abraded_swatches, ears, eyes, fixture, horn, legs_from, loft, move,
                              rig_for, sculpt_castings, swatch, tail_lofts, torso, trace)
@@ -30,8 +30,9 @@ DETAILS=(
     swatch("Rim",(.559,.468,.328),.53,.35,"metal"),
     swatch("Claw",(.348,.265,.170),.45,.65,"metal"),
     swatch("Clay slab",(.520,.498,.454),.62,.16,"ceramic"),
-    swatch("Bristle",(.231,.220,.199),.55,.49,"metal"),
-    swatch("Wheat gold",(.488,.389,.253),.55,.41,"metal"),
+    swatch("Bristle",(.395,.262,.169),.47,.65,"metal"),
+    swatch("Deep bristle",(.284,.228,.170),.54,.57,"metal"),
+    swatch("Wheat gold",(.610,.464,.283),.48,.53,"metal"),
     swatch("Quilt seams",(.335,.308,.259),.72,.18,"ceramic"),
     swatch("Mane lip",(.396,.322,.235),.49,.61,"metal"),
     swatch("Inlay",(.402,.355,.268),.58,.25),
@@ -114,33 +115,39 @@ def bristles(rig,a,body,head):
         return max((p.z for p in hits if p is not None),default=1.28)
 
     pieces=[]
-    for lane in range(-6,7):
-        lateral=lane/6
-        side=math.copysign(1,lateral)
-        reach=.48+.17*(1-abs(lateral))+.075*math.sin(lane*2.1)
-        root=-1.54+.18*abs(lateral)+.029*math.sin(lane*2.27)
-        coords=[]
-        for j,(t,offset,lift) in enumerate(((0,0,-.013),(.24,.06,.061),(.52,.079,.089),
-                                           (.77,.123,.064),(1,.067,.127),(.86,.032,.243))):
-            x=root+reach*t
-            y=lateral*.25+side*(offset+.026*math.sin(t*math.tau+lane*.7)*math.sin(t*math.pi))
-            z=height(x,y)+lift
-            if j==5:
-                z=max(z,coords[-1][2]+.071)
-            coords.append((x,y,z))
-        pieces+=carved_lock("Lifted broad S-curve on the bronze crest",coords,.098-.019*abs(lateral),
-                           a["Bristle"],(0,lateral*.79,.82),edge=a["Mane lip"])
+    # Three staggered courses climb over the crown. The whole first half of
+    # each lock tracks the casting. Its separate, returning tip clears the row below.
+    for row,(start,reach,width) in enumerate(((-1.48,.44,.079),(-1.26,.52,.089),(-1.02,.55,.096))):
+        for i in range(8):
+            lane=(i-3.5)/3.5
+            sign=math.copysign(1,lane)
+            x=start+.069*abs(lane)+.026*math.sin(i*2.2+row)
+            y=lane*(.205+.052*row)
+            reach_i=reach+.040*math.sin(i*1.8+row*.72)
+            height_bias=.027*math.sin(i*1.9+row)
+            controls=[]
+            for t,spread,rise in ((0,0,-.02),(.14,.012,.086),(.33,.054,.134),
+                                  (.53,.095,.100),(.77,.111,.082),(1,.086,.136),
+                                  (1.02,.043,.217),(.87,.018,.264)):
+                along=x+t*reach_i
+                lateral=y+sign*spread
+                z=height(along,lateral)+rise+height_bias*t
+                controls.append((along,lateral,z))
+            pieces.append(flame_lock("Layered copper S-lock of the boar crest",controls,width,
+                a["Bristle" if i%3 else "Deep bristle"],(0,lane*.66,1),fullness=.79))
+
     for sign,_ in SIDES:
-        for i in range(5):
-            x=-1.35+.085*i
-            y=sign*(.233+.038*i)
-            z=1.267+.126*i
-            pieces+=carved_lock("Folded jowl and neck curl",
-                [(x,y,z),(x+.078,y+sign*.032,z+.026),(x+.171,y+sign*.049,z-.055),
-                 (x+.270,y+sign*.061,z-.063),(x+.302,y+sign*.042,z+.004),
-                 (x+.254,y+sign*.021,z+.070)],.070,a["Bristle"],(0,sign,.26),
-                edge=a["Mane lip"])
-    fixture("Close-set curling crest and jowl mane",rig,"Neck",pieces,ratio=.60)
+        for i in range(6):
+            x=-1.39+.115*i
+            y=.237+.047*i
+            z=1.263+.108*i
+            pieces.append(flame_lock("Descending hooked copper lock at the temple",[
+                (x,sign*y,z),(x+.061,sign*(y+.060),z+.047),
+                (x+.147,sign*(y+.115),z+.026),(x+.226,sign*(y+.143),z-.056),
+                (x+.304,sign*(y+.139),z-.083),(x+.356,sign*(y+.117),z-.038),
+                (x+.335,sign*(y+.094),z+.034),(x+.264,sign*(y+.079),z+.062),
+            ],.071,a["Bristle"],(0,sign,.33)))
+    fixture("Layered bronze crest and curled temple fringe",rig,"Neck",pieces,ratio=.62)
     tail=[]
     for i in range(5):
         y=-.075+.048*math.cos(i*2.4)
@@ -216,31 +223,38 @@ def wheat_relief(rig,a,body):
     for sign,label in SIDES:
         pieces=[]
         for index in range(4):
-            x=.646+.045*index
-            z=1.160+.157*index
+            x=.602+.037*index
+            z=1.160+.156*index
 
-            def seat(px,pz):
-                hit,_,_,_=tree.ray_cast(Vector((px,sign*1.4,pz)),Vector((0,-sign,0)),1.6)
-                return None if hit is None else hit+Vector((0,sign*.008,0))
+            def seat(t,height=0):
+                px=x+.375*t
+                pz=z+.226*t-.094*t*t+height
+                hit,normal,_,_=tree.ray_cast(Vector((px,sign*1.4,pz)),Vector((0,-sign,0)),1.6)
+                return None if hit is None else (hit,normal)
 
-            stalk=[seat(x+.062*i,z+.062*i-.006*i*i) for i in range(7)]
-            stalk=[p for p in stalk if p is not None]
-            if len(stalk)>1:
-                pieces.append(cord("Raised curved stem of ripe wheat",stalk,.009,a["Wheat gold"],6,2))
+            stalk=[seat(i/10) for i in range(11)]
+            line=[point+normal*.012 for point,normal in filter(None,stalk)]
+            if len(line)<4:
+                continue
+            pieces.append(cord("Burnished curved wheat stem above clay",line,.011,a["Wheat gold"],7))
             for side in (-1,1):
-                pairs=[(seat(x+.063*i,z+.062*i-.006*i*i),
-                        seat(x+.066*i+.088,z+.062*i-.006*i*i+side*.052+.023)) for i in range(1,6)]
-                pairs=[(a,b) for a,b in pairs if a is not None and b is not None]
-                pieces+=feather_row("Carved grains of wheat above blue-grey fired clay",
-                                    [a for a,b in pairs],[b for a,b in pairs],
-                                    lambda i:a["Wheat gold"],normal=(0,sign,.14),
-                                    half_width=.013,camber=.009)
-        fixture(f"Chased wheat relief on the {label} haunch",rig,"Spine",pieces,ratio=.41)
+                for i in range(6):
+                    t=.17+.113*i
+                    grain=[seat(t+dt,side*h) for dt,h in ((0,0),(.067,.025),(.135,.050),(.183,.058))]
+                    if any(sample is None for sample in grain):
+                        continue
+                    points=[p+n*lift for (p,n),lift in zip(grain,(.009,.023,.026,.014),strict=True)]
+                    sizes=((.006,.008),(.012,.019),(.010,.014),(.0014,.0025))
+                    kernels=[(point,w,d) for point,(w,d) in zip(points,sizes,strict=True)]
+                    pieces.append(sweep("Separate sculpted wheat kernel",smooth_path(kernels,2),
+                                        a["Wheat gold"],sides=8,normal=(0,sign,.14)))
+        fixture(f"Raised grain ears on the {label} haunch",rig,"Spine",pieces,ratio=.45)
 
 
 def sculpt(rig):
     a=guardian_palette("Dangkang kiln casting","ceramic",details=DETAILS,
-                       customize=abraded_swatches("Metal","Claw","Rim","Bristle","Mane lip"))
+                       customize=mane_finish(abraded_swatches("Metal","Claw","Rim","Wheat gold"),
+                                             {"Bristle","Deep bristle"}))
     body=torso(rig,a,LEGS,
         ([(-1.14,0,1.20),(-.90,0,1.28),(-.62,0,1.375),(-.25,0,1.415),
           (.09,0,1.425),(.43,0,1.40),(.77,0,1.385),(1.024,0,1.415),(1.20,0,1.48)],
