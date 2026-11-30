@@ -231,16 +231,22 @@ export class World {
     for (let i = 1; i <= 4; i++) void loadModel(`foes/${id}e${i}`).catch(() => {}); // 这一章的神兽先下载好
   }
 
-  /** 远景换图：第一次直接放上，之后新图在上层淡入盖住旧图；淡到一半又换，就从当前这张接着换 */
+  /**
+   * 远景换图：第一次直接放上，之后新图在上层淡入盖住旧图。
+   * 淡到一半又换：上层已经过半就把它当成底图，否则保留原底图，上层换成新图从当前透明度接着淡；目标没变就让它继续淡完。
+   */
   private bgFade = 0;
   private crossfadeBg(t: THREE.Texture) {
     const a = this.bg.material, b = this.bgNext.material;
-    if (this.bgNext.visible && b.map) { a.map = b.map; a.needsUpdate = true; }
+    const fading = this.bgNext.visible && !!b.map;
+    if (fading && b.map === t) return;
+    const me = ++this.bgFade; // 之前的淡入回调全部作废
+    if (fading && b.opacity >= 0.5) { a.map = b.map; a.needsUpdate = true; b.opacity = 0; }
     if (!a.map || reducedMotion()) { a.map = t; a.needsUpdate = true; this.bgNext.visible = false; return; }
     if (a.map === t) { this.bgNext.visible = false; return; }
-    b.map = t; b.needsUpdate = true; b.opacity = 0; this.bgNext.visible = true;
-    const me = ++this.bgFade;
-    this.anim(DUR.page, k => { if (me === this.bgFade) b.opacity = k * k * (3 - 2 * k); }, () => {
+    const from = fading ? b.opacity : 0;
+    b.map = t; b.needsUpdate = true; b.opacity = from; this.bgNext.visible = true;
+    this.anim(DUR.page, k => { if (me === this.bgFade) b.opacity = from + (1 - from) * k * k * (3 - 2 * k); }, () => {
       if (me !== this.bgFade) return;
       a.map = t; a.needsUpdate = true; this.bgNext.visible = false; b.opacity = 0;
     });
@@ -277,7 +283,9 @@ export class World {
   private dropFoe(f: Foe) {
     this.scene.remove(f.root);
     this.exiting = this.exiting.filter(x => x !== f);
-    f.mats.forEach(m => m.dispose());
+    // 克隆的材质不 dispose：dispose 会让显卡释放着色器，下一只神兽又得重新编译、卡一下；材质对象没人引用后自然回收。
+    // 骨骼贴图是这只克隆独有的，释放掉
+    f.root.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) (o as THREE.SkinnedMesh).skeleton.dispose(); });
   }
 
   private loadFoe(model: string | null) {
@@ -316,7 +324,7 @@ export class World {
       this.foeXTarget = FOE_X; this.foeX = FOE_X + 5;
       sfx("step");
       if (reducedMotion()) { this.foeX = FOE_X; this.foeFade = 0; }
-      this.anim(900, k => { if (reducedMotion()) { if (this.foe === foe) this.foeFade = k; } else this.foeX = FOE_X + 5 * (1 - k) ** 2; }, () => {
+      this.anim(900, k => { if (this.foe !== foe) return; if (reducedMotion()) this.foeFade = k; else this.foeX = FOE_X + 5 * (1 - k) ** 2; }, () => {
         if (this.foe !== foe) return;
         foe.actor.play("Roar"); this.shake(0.06, 0.5); this.mist(this.foeCore(), 26, 1.6);
       });
@@ -610,7 +618,7 @@ export class World {
       if (this.foeFade < 1 || foe.mats[0]?.opacity < 1) this.fadeFoe(foe, this.foeFade);
       if (!reduce && this.foeGlow > 0.5 && rnd() < gdt * 6) this.mist(this.foeCore().add(V(0, 0.3, 0)), 1, 1.6); // 身上一直冒着黑雾
     }
-    for (const f of this.exiting) f.actor.mixer.update(gdt);
+    // 正在淡出的神兽停在当前姿势，不再算骨骼动画（只有零点几秒，看不出来，省一份开销）
     this.hitLight.intensity *= Math.pow(0.002, gdt);
 
     for (let i = this.parts.length - 1; i >= 0; i--) {

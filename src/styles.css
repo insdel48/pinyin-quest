@@ -137,7 +137,7 @@ svg { display: block; }
 .card.used { opacity: .25; transform: translateY(4px) scale(.94); pointer-events: none; }
 .card.lifted { opacity: .35; transform: scale(.96); }
 .card.gone { opacity: 0; transform: translateY(40px) rotate(12deg); pointer-events: none; }
-.card.drag { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; box-shadow: 0 0 24px var(--glow), 0 16px 30px rgba(0, 0, 0, .6); transition: none; will-change: transform; }
+.card.drag { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; scale: 1.08; rotate: -3deg; box-shadow: 0 0 24px var(--glow), 0 16px 30px rgba(0, 0, 0, .6); transition: none; will-change: transform; }
 .flyer { position: absolute; left: 0; top: 0; z-index: 7; pointer-events: none; font-family: var(--f-py); color: #f8dea0; text-shadow: 0 0 12px var(--glow); white-space: nowrap; will-change: transform; }
 .mouth { left: 0; top: 0; pointer-events: none; animation: appear var(--dur-base) var(--ease-pop); }
 

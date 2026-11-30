@@ -7,7 +7,7 @@ import type { HintId, Item, MonsterKind, Syllable, Tone } from "../core/types";
 import { hasVoice, preload, say, sfx, stopVoice, wait } from "./audio";
 import type { Game } from "./app";
 import { picSvg } from "./pics";
-import { bump, DUR, EASE, enter, fly, leave, play, pop, setShown, shake, type Pt } from "./motion";
+import { bump, DUR, EASE, enter, fadeStroke, fly, leave, play, playKeep, pop, reducedMotion, setShown, shake, type Pt } from "./motion";
 import { SLOT_FONT, SlotRow, type SlotLook } from "./slots";
 import { h, HINT_INFO, ICON, mouthSvg, TONE_PATH } from "./ui";
 import { foeFor } from "./world3d";
@@ -88,8 +88,7 @@ export class Battle {
     void this.start();
   }
 
-  private dragGhost: HTMLDivElement | null = null;
-  destroy() { this.alive = false; clearTimeout(this.checkTimer); this.g.hud.setHint(null); stopVoice(); this.dragGhost?.remove(); }
+  destroy() { this.alive = false; clearTimeout(this.checkTimer); this.g.hud.setHint(null); stopVoice(); this.endDrag()?.remove(); }
 
   // ---------- 流程 ----------
   private async start() {
@@ -197,6 +196,8 @@ export class Battle {
     this.g.world.setApproach(this.distance, this.total);
     this.slots = syl.parts.map(() => null);
     const texts = makeCards(syl, this.g.rng, syl.kind === "three" ? 6 : 5);
+    this.endDrag()?.remove();
+    this.inbound.forEach(f => f?.cancel()); this.inbound = [];
     this.hand.replaceChildren(); this.hand.classList.remove("rest");
     this.cards = texts.map((text, i) => {
       const el = h("div", "card", text);
@@ -259,62 +260,70 @@ export class Battle {
     return this.toStage({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
   }
 
-  /** 拖卡片：卡片直接跟着手指（显示在手指上方，不被挡住）；松手放进最近的格子，离得远就飞回原位 */
+  /**
+   * 拖卡片：整场同时只有一次拖拽（第二根手指拖不起别的卡）。卡片外层直接跟着手指（显示在手指上方，不被挡住），
+   * “拿起来”的那一下用独立的位移叠在上面再收回，不会挡住跟手；靠近哪一格，哪一格先亮。
+   * 松手放进最近的格子，离得远就飞回原位。换手牌、离开拼卡、战斗结束时由 endDrag 统一收掉。
+   */
+  private drag: { c: Card; id: number; x: number; y: number; moved: boolean; ghost: HTMLDivElement | null; near: number | null; centers: Pt[] } | null = null;
+  private endDrag(): HTMLDivElement | null {
+    const d = this.drag;
+    if (!d) return null;
+    this.drag = null;
+    d.c.el.classList.remove("lifted");
+    if (d.near !== null) this.row.hover(d.near, false);
+    return d.ghost;
+  }
   private bindCard(c: Card) {
-    let start: { x: number; y: number; id: number } | null = null, ghost: HTMLDivElement | null = null, moved = false;
-    let near: number | null = null, centers: Pt[] = [];
     const s = () => this.g.scale;
-    const at = (x: number, y: number, extra = "scale(1.08) rotate(-3deg)") => `translate3d(${x - 50 * s()}px, ${y - 150 * s()}px, 0) ${extra}`;
-    const drop = () => { const g = ghost; ghost = null; this.dragGhost = null; c.el.classList.remove("lifted"); hover(null); return g; };
-    // 拖着靠近哪一格，哪一格先亮起来，告诉孩子“会放到这里”
-    const hover = (i: number | null) => {
-      if (i === near) return;
-      if (near !== null) this.row.hover(near, false);
-      near = i; if (i !== null) this.row.hover(i, true);
-    };
+    const at = (x: number, y: number) => `translate3d(${x - 50 * s()}px, ${y - 150 * s()}px, 0)`;
+    const mine = (e: PointerEvent) => this.drag?.c === c && this.drag.id === e.pointerId ? this.drag : null;
     c.el.addEventListener("pointerdown", e => {
-      if (this.phase !== "spell" || c.used || c.gone || start) return; // 只认第一根手指
-      start = { x: e.clientX, y: e.clientY, id: e.pointerId }; moved = false;
+      if (this.phase !== "spell" || c.used || c.gone || this.drag) return;
+      this.drag = { c, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, ghost: null, near: null, centers: [] };
       try { c.el.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ }
     });
     c.el.addEventListener("pointermove", e => {
-      if (!start || e.pointerId !== start.id) return;
-      if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) {
-        moved = true;
-        ghost = c.el.cloneNode(true) as HTMLDivElement; ghost.className = "card drag";
-        ghost.style.width = `${100 * s()}px`; ghost.style.height = `${112 * s()}px`; ghost.style.fontSize = `${46 * s()}px`;
-        document.body.append(ghost); this.dragGhost = ghost;
+      const d = mine(e);
+      if (!d) return;
+      if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) {
+        if (this.phase !== "spell") { this.endDrag(); return; }
+        d.moved = true;
+        const g = c.el.cloneNode(true) as HTMLDivElement; g.className = "card drag";
+        g.style.width = `${100 * s()}px`; g.style.height = `${112 * s()}px`; g.style.fontSize = `${46 * s()}px`;
+        g.style.transform = at(e.clientX, e.clientY);
+        document.body.append(g); d.ghost = g;
         c.el.classList.add("lifted");
-        centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); // 格子不会动，拖之前量一次
-        // 从卡片原来的位置被“拿起来”到手指上方，而不是凭空出现
+        d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); // 格子在拖的时候不会动，量一次
         const r = c.el.getBoundingClientRect();
-        ghost.animate([{ transform: `translate3d(${r.left}px, ${r.top}px, 0)` }, { transform: at(e.clientX, e.clientY) }], { duration: DUR.quick, easing: EASE.out });
+        play(g, [{ translate: `${r.left - (e.clientX - 50 * s())}px ${r.top - (e.clientY - 150 * s())}px`, scale: "1", rotate: "0deg" }, { translate: "0 0", scale: "1.08", rotate: "-3deg" }], DUR.quick);
       }
-      if (ghost) {
-        ghost.style.transform = at(e.clientX, e.clientY);
-        const p = this.toStage(e); p.y -= 92;
-        let best: number | null = null, bd = 110;
-        centers.forEach((q, i) => { const d = Math.hypot(p.x - q.x, p.y - q.y); if (d < bd) { bd = d; best = i; } });
-        hover(best);
-      }
+      if (!d.ghost) return;
+      d.ghost.style.transform = at(e.clientX, e.clientY);
+      const p = this.toStage(e); p.y -= 92;
+      let best: number | null = null, bd = 110;
+      d.centers.forEach((q, i) => { const dd = Math.hypot(p.x - q.x, p.y - q.y); if (dd < bd) { bd = dd; best = i; } });
+      if (best !== d.near) { if (d.near !== null) this.row.hover(d.near, false); d.near = best; if (best !== null) this.row.hover(best, true); }
     });
-    const up = (e: PointerEvent) => {
-      if (!start || e.pointerId !== start.id) return;
-      start = null;
-      const g = drop();
-      if (!moved) { g?.remove(); if (this.phase === "spell" && !c.used && !c.gone) this.place(c, null); return; }
+    c.el.addEventListener("pointerup", e => {
+      const d = mine(e);
+      if (!d) return;
+      const g = this.endDrag();
+      const can = this.phase === "spell" && !c.used && !c.gone;
+      if (!d.moved) { if (can) this.place(c, null); return; }
       const p = this.toStage(e); p.y -= 92; // 卡片中心在手指上方
-      const target = this.phase === "spell" && !c.used && !c.gone ? this.row.nearest(p, this.toStage) : null;
-      if (target !== null) {
-        g && void g.animate([{ opacity: 1 }, { opacity: 0, transform: `${g.style.transform} scale(.7)` }], { duration: DUR.quick, easing: EASE.in, fill: "forwards" }).finished.then(() => g.remove());
-        this.place(c, target, p);
-      } else {
-        sfx("back");
-        if (g) { const r = c.el.getBoundingClientRect(); void g.animate([{ transform: g.style.transform }, { transform: `translate3d(${r.left}px, ${r.top}px, 0)` }], { duration: DUR.base, easing: EASE.out }).finished.then(() => g.remove()); }
-      }
-    };
-    c.el.addEventListener("pointerup", up);
-    c.el.addEventListener("pointercancel", e => { if (start?.id !== e.pointerId) return; start = null; drop()?.remove(); });
+      const target = can ? this.row.nearest(p, this.toStage) : null;
+      if (target !== null) { if (g) void leave(g); this.place(c, target, p); return; }
+      sfx("back");
+      if (!g) return;
+      if (reducedMotion()) { g.remove(); return; }
+      const r = c.el.getBoundingClientRect(), from = g.style.transform;
+      g.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`; g.style.scale = "1"; g.style.rotate = "0deg";
+      g.animate([{ transform: from, scale: "1.08", rotate: "-3deg" }, { transform: g.style.transform, scale: "1", rotate: "0deg" }], { duration: DUR.base, easing: EASE.out }).finished.then(() => g.remove(), () => g.remove());
+    });
+    const cancel = (e: PointerEvent) => { if (mine(e)) this.endDrag()?.remove(); };
+    c.el.addEventListener("pointercancel", cancel);
+    c.el.addEventListener("lostpointercapture", cancel);
   }
 
   /** 放卡片：字母从卡片（或拖到的地方）飞进格子 */
@@ -327,8 +336,9 @@ export class Battle {
     if (this.ghostAt === i) this.ghostAt = null;
     sfx("snap");
     if (hasVoice("p:" + c.text)) void say("p:" + c.text);
-    void fly(this.root, c.text, from ?? this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT);
-    this.paint(undefined, i);
+    this.paint(undefined, i); // 先换好格子（宽度可能变），再量落点
+    this.inbound[i]?.cancel();
+    this.inbound[i] = fly(this.root, c.text, from ?? this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT);
     this.hideDemo();
     this.scheduleCheck();
   }
@@ -348,12 +358,14 @@ export class Battle {
     this.paint();
   }
 
-  /** 字母从第 from 格飞回它的卡片，卡片重新亮起来 */
+  /** 字母从第 from 格飞回它的卡片，卡片重新亮起来；还在往这一格飞的字母直接收掉 */
+  private inbound: ({ cancel(): void } | null)[] = [];
   private returnCard(text: string, from: number) {
+    this.inbound[from]?.cancel(); this.inbound[from] = null;
     const c = this.cards.find(k => k.used && !k.gone && k.text === text);
     if (!c) return;
     c.used = false; c.el.classList.remove("used");
-    void fly(this.root, text, this.row.center(from, this.toStage), this.cardCenter(c), SLOT_FONT, 46);
+    fly(this.root, text, this.row.center(from, this.toStage), this.cardCenter(c), SLOT_FONT, 46);
   }
 
   private ghostState(): Record<number, string> {
@@ -371,6 +383,7 @@ export class Battle {
   // ---------- 判断 ----------
   private async checkParts() {
     this.slotsEl.classList.remove("full");
+    this.endDrag()?.remove();
     const syl = this.syls[this.si];
     const chosen = this.slots as string[];
     if (chosen.every((p, i) => p === syl.parts[i])) {
@@ -414,20 +427,24 @@ export class Battle {
     enter(zone, 0, 0);
     this.zone = zone; this.stroke = stroke;
     if (this.pendingTrace || this.teaching) this.showGuide();
-    let pts: { x: number; y: number; t: number }[] = [];
+    let pts: { x: number; y: number; t: number }[] = [], pid: number | null = null; // 只认第一根手指划的这一笔
     zone.addEventListener("pointerdown", e => {
-      if (this.phase !== "tone") return;
+      if (this.phase !== "tone" || pid !== null) return;
+      pid = e.pointerId;
       try { zone.setPointerCapture(e.pointerId); } catch { /* 同上 */ }
       pts = [{ ...this.g.toStage(e), t: e.timeStamp }];
       path.getAnimations().forEach(a => a.cancel()); // 上一笔还在淡出，新的一笔立刻接上
       path.setAttribute("d", "");
     });
     zone.addEventListener("pointermove", e => {
-      if (!pts.length || this.phase !== "tone") return;
+      if (!pts.length || this.phase !== "tone" || e.pointerId !== pid) return;
       pts.push({ ...this.g.toStage(e), t: e.timeStamp });
       path.setAttribute("d", "M" + pts.map(p => `${p.x.toFixed(0)} ${p.y.toFixed(0)}`).join(" L"));
     });
+    zone.addEventListener("pointercancel", e => { if (e.pointerId === pid) { pid = null; pts = []; path.setAttribute("d", ""); } });
     zone.addEventListener("pointerup", e => {
+      if (e.pointerId !== pid) return;
+      pid = null;
       if (!pts.length || this.phase !== "tone") return;
       pts.push({ ...this.g.toStage(e), t: e.timeStamp });
       const tone = classifyTone(pts);
@@ -546,8 +563,8 @@ export class Battle {
     for (let i = 0; i < syl.parts.length; i++) {
       this.slots[i] = syl.parts[i];
       const c = this.cards.find(k => !k.used && !k.gone && k.text === syl.parts[i]);
-      if (c) { c.used = true; c.el.classList.add("used"); void fly(this.root, c.text, this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT); }
       this.paint({ [i]: "hl" }, c ? i : -1);
+      if (c) { c.used = true; c.el.classList.add("used"); this.inbound[i] = fly(this.root, c.text, this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT); }
       if (hasVoice("p:" + syl.parts[i])) await say("p:" + syl.parts[i]); else await wait(500);
       await wait(250);
     }
@@ -572,7 +589,7 @@ export class Battle {
     }, last && (!this.queued || this.bossHpNow <= (this.weak && !this.failed && !this.assisted ? 2 : 1)) ? "finisher" : last || this.combo >= 3 ? "heavy" : "light", syl.written, this.q.chars[this.q.targets[this.si]] ?? ""));
     void this.sayCurrent();
     // 这个音打完了：手里的牌收走，下一手再发
-    this.cards.forEach(c => c.el.animate([{ opacity: getComputedStyle(c.el).opacity }, { opacity: 0, transform: "translateY(18px)" }], { duration: DUR.base, easing: EASE.in, fill: "forwards", delay: 300 }));
+    this.cards.forEach(c => playKeep(c.el, [{ opacity: getComputedStyle(c.el).opacity, translate: "0 0" }, { opacity: 0, translate: "0 18px" }], DUR.base, EASE.in, 300));
     await wait(1000);
     this.si++;
     if (this.si < this.syls.length) { this.beginSyllable(); if (this.multi) await this.sayCurrent(); return; }
@@ -622,17 +639,20 @@ export class Battle {
     if ((id === "sweep" || id === "ghost") && this.phase !== "spell") return "拼卡片的时候才能用";
     if (id === "trace" && (this.pendingTrace || this.guide)) return "声调线已经画好啦";
     if (id === "sweep" && !this.cards.some(c => !c.used && !c.gone && !syl.parts.includes(c.text))) return "错卡已经扫光啦";
+    const ghostAt = this.slots.findIndex((v, k) => v === null || v !== syl.parts[k]);
+    if (id === "ghost" && ghostAt < 0) return "格子都放对啦";
     if (!useHint(this.g.run, id)) return "";
     this.assisted = true;
     sfx("chime");
     if (id === "slow") void this.slowRead();
     if (id === "sweep") {
-      this.cards.filter(c => !c.used && !c.gone && !syl.parts.includes(c.text)).slice(0, 2).forEach((c, i) => { c.gone = true; c.el.classList.add("gone"); c.el.animate([{ transform: "none", opacity: 1 }, { transform: "translateY(40px) rotate(12deg)", opacity: 0 }], { duration: DUR.base, easing: EASE.in, fill: "forwards", delay: i * 60 }); });
+      this.cards.filter(c => !c.used && !c.gone && !syl.parts.includes(c.text)).slice(0, 2).forEach((c, i) => { c.gone = true; c.el.classList.add("gone"); playKeep(c.el, [{ opacity: 1, translate: "0 0", rotate: "0deg" }, { opacity: 0, translate: "0 40px", rotate: "12deg" }], DUR.base, EASE.in, i * 60); });
     }
     if (id === "ghost") {
-      clearTimeout(this.checkTimer);
-      const i = this.slots.findIndex((s, k) => s === null || s !== syl.parts[k]);
-      if (i >= 0) { if (this.slots[i] !== null) { this.returnCard(this.slots[i]!, i); this.slots[i] = null; } this.ghostAt = i; this.paint(); }
+      const i = ghostAt;
+      if (this.slots[i] !== null) { this.returnCard(this.slots[i]!, i); this.slots[i] = null; }
+      this.ghostAt = i; this.paint();
+      this.scheduleCheck(); // 拿掉了一张：满格的金边和待判定一起撤掉
     }
     if (id === "trace") {
       if (this.phase === "tone") this.showGuide();
@@ -677,7 +697,8 @@ export class Battle {
     const f = h("div", "demo-finger", ICON.finger);
     this.root.append(f); this.demoEl = f;
     // 手指从手牌那里往拼音格推，示意“把卡片放上去”；推 6 次或孩子动手就收起
-    f.animate([{ transform: "translate(620px, 700px)", opacity: 0 }, { transform: "translate(620px, 700px)", opacity: 1, offset: .1 }, { transform: "translate(560px, 560px)", opacity: 1, offset: .7 }, { transform: "translate(560px, 560px)", opacity: 0 }], { duration: 1600, easing: EASE.move, iterations: 6 }).finished.then(() => this.hideDemo(), () => {});
+    f.style.transform = "translate(560px, 560px)"; // 减少动态效果时手指就停在格子上
+    play(f, [{ transform: "translate(620px, 700px)", opacity: 0 }, { transform: "translate(620px, 700px)", opacity: 1, offset: .1 }, { transform: "translate(560px, 560px)", opacity: 1, offset: .7 }, { transform: "translate(560px, 560px)", opacity: 0 }], DUR.page * 4, EASE.move, 0, 6).finished.then(() => this.hideDemo(), () => {});
   }
   private hideDemo() { if (this.demoEl) void leave(this.demoEl); this.demoEl = null; }
 
@@ -695,9 +716,4 @@ export class Battle {
     this.weakTag.style.transform = `translate(${sx - 120}px, ${top + 34}px)`;
     requestAnimationFrame(() => this.track());
   }
-}
-
-/** 划出来的那一笔淡掉再清空；孩子马上又划时会被 pointerdown 打断 */
-function fadeStroke(path: SVGPathElement, delay: number) {
-  path.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DUR.quick, delay, easing: EASE.in, fill: "forwards" }).finished.then(a => { path.setAttribute("d", ""); a.cancel(); }, () => {});
 }

@@ -1,10 +1,10 @@
 // 新手关：第一次玩时，手把手教听、拼、四个声调和轻声，最后划出声调打碎神兽的护甲。
 import { classifyTone } from "../core/gesture";
 import type { Tone } from "../core/types";
-import { say, sfx, stopVoice, wait } from "./audio";
+import { say as sayRaw, sfx, stopVoice, wait as waitRaw } from "./audio";
 import type { Game } from "./app";
 import { picSvg } from "./pics";
-import { DUR, EASE, enter, fly, leave, play, setShown, shake } from "./motion";
+import { DUR, EASE, enter, fadeStroke, fly, leave, play, setShown, shake } from "./motion";
 import { SLOT_FONT, SlotRow, type SlotLook } from "./slots";
 import { h, ICON, TONE_PATH } from "./ui";
 
@@ -51,6 +51,9 @@ export class Tutorial {
   }
 
   destroy() { this.alive = false; stopVoice(); this.waiter?.(null); }
+  /** 跳过以后旧流程里还没走完的朗读、等待都不再执行，也不再动 3D 场景 */
+  private say = (key: string) => this.alive ? sayRaw(key) : Promise.resolve();
+  private wait = (ms: number) => this.alive ? waitRaw(ms) : Promise.resolve();
 
   private end() { if (!this.alive) return; this.destroy(); this.onDone(); }
 
@@ -64,18 +67,19 @@ export class Tutorial {
     this.bubble.innerHTML = `<svg class="frame" viewBox="0 0 168 104"><path d="M8 8H140V38L162 50 140 62V96H8Z" fill="#f8f2e3" stroke="#2b2a26" stroke-width="2.4" stroke-linejoin="round"/></svg><span class="pic">${picSvg("cat", 68)}</span><span class="spk">${ICON.speaker}</span>`;
     this.bubble.style.transform = "translate(760px, 196px)";
     this.bubble.hidden = true;
-    await wait(900); if (!this.alive) return;
+    await this.wait(900); if (!this.alive) return;
 
     // 1. 听：点喇叭
     this.step(0);
     w.cheer();
-    await say("v:t-hello");
-    setShown(this.bubble, false); setShown(this.bubble, true, 10);
+    await this.say("v:t-hello");
+    if (!this.alive) return;
+    setShown(this.bubble, true, 10);
     this.point(900, 250);
-    await this.waitFor(this.bubble, "click", async () => { await say("v:t-listen"); });
+    await this.waitFor(this.bubble, "click", async () => { await this.say("v:t-listen"); });
     if (!this.alive) return;
     this.hideFinger(); sfx("chime");
-    await say("i:c-猫"); await wait(300);
+    await this.say("i:c-猫"); await this.wait(300);
 
     // 2. 拼：跟着手指放卡片
     this.step(1);
@@ -83,7 +87,7 @@ export class Tutorial {
     this.row.build(parts);
     this.hand.innerHTML = ["b", "m", "n", "ou", "ao"].map(t => `<div class="card" data-k="${t}">${t}</div>`).join("");
     [...this.hand.children].forEach((c, i) => enter(c, 30 * i, 18));
-    void say("v:t-spell");
+    void this.say("v:t-spell");
     while (this.alive && filled.length < parts.length) {
       const want = parts[filled.length];
       const card = this.hand.querySelector<HTMLElement>(`.card[data-k="${want}"]`)!;
@@ -91,22 +95,22 @@ export class Tutorial {
       this.point(r.x + r.w / 2, r.y + 30);
       const tapped = await this.waitCard();
       if (!this.alive) return;
-      if (tapped.dataset.k !== want) { sfx("nope"); shake(tapped); void say("p:" + tapped.dataset.k); continue; }
+      if (tapped.dataset.k !== want) { sfx("nope"); shake(tapped); void this.say("p:" + tapped.dataset.k); continue; }
       sfx("snap"); tapped.classList.add("used"); filled.push(want);
       const i = filled.length - 1, r2 = this.stageRect(tapped);
       void fly(this.root, want, { x: r2.x + r2.w / 2, y: r2.y + r2.h / 2 }, this.row.center(i, p => this.g.toStage(p)), 46, SLOT_FONT);
       this.row.set(i, want, "", "", true);
-      await say("p:" + want);
+      await this.say("p:" + want);
     }
     this.hideFinger();
     this.row.looks("ok");
-    sfx("chime"); await wait(500);
+    sfx("chime"); await this.wait(500);
 
     // 3. 声调：四个声调各示范一遍，再自己划；最后学轻声
     this.step(2);
     [...this.hand.children].forEach(c => void leave(c as HTMLElement));
     setShown(this.bubble, false); // 练声调时先收起猫的气泡，免得和例字搞混
-    await say("v:t-tones");
+    await this.say("v:t-tones");
     for (const t of TONES) {
       if (!this.alive) return;
       this.stripInner.innerHTML = `<div class="ch cur"><span class="p hide"></span><span class="h">${t.han}</span></div>`;
@@ -128,38 +132,41 @@ export class Tutorial {
     this.stripInner.innerHTML = `<div class="ch cur"><span class="p hide"></span><span class="h">猫</span></div>`;
     enter(this.stripInner, 0, 8);
     this.slots(parts, "ok");
-    await say("v:t-back");
-    await say("s:māo");
+    await this.say("v:t-back");
+    await this.say("s:māo");
     const ok = await this.swipe(1, false);
     if (!this.alive) return;
     void ok;
     this.row.set(1, "āo", "toned");
     await new Promise<void>(res => w.attack(true, () => { sfx("seal"); res(); }, "finisher", "māo", "猫"));
+    if (!this.alive) return;
     const p = this.stripInner.querySelector(".p"); if (p) { p.classList.remove("hide"); p.textContent = "māo"; p.classList.add("reveal"); }
-    await say("s:māo");
+    await this.say("s:māo");
+    if (!this.alive) return;
     await new Promise<void>(res => w.defeat(res));
+    if (!this.alive) return;
     w.clearDrops();
     w.cheer();
-    await say("v:t-done");
+    await this.say("v:t-done");
     this.end();
   }
 
   /** 示范一个声调，再让孩子划；连错 3 次就帮他划完 */
   private async learnTone(tone: Tone, intro: string, sound: string, written: string) {
     const demo = this.showGuide(tone);
-    await say(intro);
-    await say(sound);
+    await this.say(intro);
+    await this.say(sound);
     if (!this.alive) return;
-    await say("v:t-try");
+    await this.say("v:t-try");
     const ok = await this.swipe(tone, true);
     void leave(demo);
     if (!this.alive) return;
     this.row.set(0, written, "toned");
     const p = this.stripInner.querySelector(".ch.cur .p"); if (p) { p.classList.remove("hide"); p.textContent = written; p.classList.add("reveal"); }
     sfx("chime");
-    await say(sound);
-    if (ok) await say("v:t-good");
-    await wait(300);
+    await this.say(sound);
+    if (ok) await this.say("v:t-good");
+    await this.wait(300);
   }
 
   /** 大号虚线示范这一笔，手指沿着它走 */
@@ -199,19 +206,22 @@ export class Tutorial {
     let fails = 0;
     const result = await new Promise<boolean>(resolve => {
       this.waiter = () => resolve(false);
-      let pts: { x: number; y: number; t: number }[] = [];
-      zone.addEventListener("pointerdown", e => { try { zone.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ } pts = [{ ...this.g.toStage(e), t: e.timeStamp }]; path.getAnimations().forEach(a => a.cancel()); path.setAttribute("d", ""); this.hideFinger(); });
-      zone.addEventListener("pointermove", e => { if (!pts.length) return; pts.push({ ...this.g.toStage(e), t: e.timeStamp }); path.setAttribute("d", "M" + pts.map(p => `${p.x.toFixed(0)} ${p.y.toFixed(0)}`).join(" L")); });
+      let pts: { x: number; y: number; t: number }[] = [], pid: number | null = null; // 只认第一根手指划的这一笔
+      zone.addEventListener("pointerdown", e => { if (pid !== null) return; pid = e.pointerId; try { zone.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ } pts = [{ ...this.g.toStage(e), t: e.timeStamp }]; path.getAnimations().forEach(a => a.cancel()); path.setAttribute("d", ""); this.hideFinger(); });
+      zone.addEventListener("pointermove", e => { if (!pts.length || e.pointerId !== pid) return; pts.push({ ...this.g.toStage(e), t: e.timeStamp }); path.setAttribute("d", "M" + pts.map(p => `${p.x.toFixed(0)} ${p.y.toFixed(0)}`).join(" L")); });
+      zone.addEventListener("pointercancel", e => { if (e.pointerId === pid) { pid = null; pts = []; path.setAttribute("d", ""); } });
       zone.addEventListener("pointerup", e => {
+        if (e.pointerId !== pid) return;
+        pid = null;
         if (!pts.length) return;
         pts.push({ ...this.g.toStage(e), t: e.timeStamp });
         const got = classifyTone(pts); pts = [];
-        if (got === tone) { sfx("swish"); resolve(true); return; }
+        if (got === tone) { sfx("swish"); zone.style.pointerEvents = "none"; resolve(true); return; }
         sfx("nope"); fails++;
-        path.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DUR.quick, delay: 250, easing: EASE.in, fill: "forwards" }).finished.then(a => { path.setAttribute("d", ""); a.cancel(); }, () => {});
+        fadeStroke(path, 250);
         shake(zone);
         if (teach && fails >= 3) { resolve(false); return; }
-        void say(tone === 0 ? "v:t-neutral" : "v:t-tone" + tone);
+        void this.say(tone === 0 ? "v:t-neutral" : "v:t-tone" + tone);
       });
     });
     this.waiter = null;

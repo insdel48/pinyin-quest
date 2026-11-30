@@ -63,7 +63,7 @@ class Hud {
     });
     this.hearts.setAttribute("aria-label", `还剩 ${r.hearts} 颗心`);
     if (!p) this.stars.innerHTML = `${ICON.star}<span>${r.stars}</span>`;
-    else tick(this.stars.querySelector("span")!, p.stars, r.stars);
+    else if (p.stars !== r.stars) tick(this.stars.querySelector("span")!, r.stars);
     this.boons.innerHTML = r.boons.map(b => `<i title="${BOON_INFO[b].name}" class="${b === "shield" && r.shieldUsed ? "used" : ""}">${BOON_INFO[b].icon}</i>`).join("");
     if (p && r.boons.length > p.boons) pop(this.boons.lastElementChild!);
     this.route.innerHTML = Array.from({ length: 8 }, (_, i) => `${i ? '<i class="l"></i>' : ""}<i class="n${i + 1 < r.layer ? " done" : i + 1 === r.layer ? " now" : i === 7 ? " boss" : ""}"></i>`).join("");
@@ -73,10 +73,14 @@ class Hud {
     if (!p || p.need !== need) this.streak.innerHTML = "<i></i>".repeat(need);
     [...this.streak.children].forEach((el, i) => { const on = i < r.streak; if (p && on && !el.classList.contains("on")) pop(el, .3); el.classList.toggle("on", on); });
     this.streak.hidden = r.hints.length >= r.hintCap;
-    this.items.replaceChildren();
+    // 道具格：没变的按钮原样留着（孩子可能正按着它），只换变了的格子
+    const gained = p && r.hints.length > p.hints.filter(Boolean).length ? r.hints.length - 1 : -1;
     for (let i = 0; i < r.hintCap; i++) {
       const id = r.hints[i];
+      const old = this.items.children[i] as HTMLButtonElement | undefined;
+      if (old && old.dataset.id === (id ?? "")) continue;
       const b = h("button", "it" + (id ? "" : " empty"));
+      b.dataset.id = id ?? "";
       if (id) {
         b.innerHTML = HINT_INFO[id].icon; b.setAttribute("aria-label", HINT_INFO[id].name);
         b.addEventListener("click", () => {
@@ -85,10 +89,11 @@ class Hud {
           else { shake(b); this.g.toast(`${HINT_INFO[id].icon} ${HINT_INFO[id].name}：${why || HINT_INFO[id].desc}`); }
         });
       } else b.disabled = true;
-      this.items.append(b);
-      // 新得到的道具弹出来；用掉以后后面的道具挪过来、空格淡入
-      if (p && p.hints[i] !== id) { if (id && !p.hints.includes(id)) pop(b, .3); else play(b, [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }], DUR.base); }
+      if (old) old.replaceWith(b); else this.items.append(b);
+      // 新得到的道具弹出来；用掉以后后面的道具从右边挪过来、空格淡入
+      if (p) { if (i === gained) pop(b, .3); else play(b, [{ opacity: 0, translate: "24px 0" }, { opacity: 1, translate: "0 0" }], DUR.base); }
     }
+    while (this.items.children.length > r.hintCap) this.items.lastElementChild!.remove();
     this.prev = { hearts: r.hearts, max: r.maxHearts, stars: r.stars, boons: r.boons.length, streak: r.streak, need, hints: Array.from({ length: r.hintCap }, (_, i) => r.hints[i]) };
   }
 }
@@ -126,17 +131,18 @@ export class Game {
     this.stage.append(this.hud.root);
     const fit = () => {
       const s = Math.min(innerWidth / STAGE_W, innerHeight / STAGE_H);
-      this.scale = s;
-      this.stage.style.transform = `translate(${(innerWidth - STAGE_W * s) / 2}px, ${(innerHeight - STAGE_H * s) / 2}px) scale(${s})`;
+      this.scale = s; this.ox = (innerWidth - STAGE_W * s) / 2; this.oy = (innerHeight - STAGE_H * s) / 2;
+      this.stage.style.transform = `translate(${this.ox}px, ${this.oy}px) scale(${s})`;
     };
     addEventListener("resize", fit); fit();
     document.addEventListener("pointerdown", () => unlockAudio(), { capture: true });
     this.home();
   }
 
+  /** 屏幕坐标 → 舞台坐标（舞台原点在缩放时算好，拖动时不用每次去量布局） */
+  private ox = 0; private oy = 0;
   toStage(e: { clientX: number; clientY: number }) {
-    const r = this.stage.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / this.scale, y: (e.clientY - r.top) / this.scale };
+    return { x: (e.clientX - this.ox) / this.scale, y: (e.clientY - this.oy) / this.scale };
   }
 
   save() {
@@ -164,12 +170,15 @@ export class Game {
    * 动画进行中又换画面也能接上：正在淡出的旧层继续淡完，正在升起的新内容从当前透明度开始淡出。
    */
   private view = "";
+  /** 每换一次画面加一；延时要进下一个画面的地方先记下它，到时候对不上就说明孩子已经去别处了 */
+  nav = 0;
   present(view: string, ...els: HTMLElement[]) {
     const same = view === this.view && this.screen.childElementCount > 0;
-    this.view = view;
+    this.view = view; this.nav++;
     if (same) { this.screen.replaceChildren(...els); return; }
     if (this.screen.childElementCount) {
       const old = h("div", "leaving");
+      old.inert = true;
       old.append(...this.screen.childNodes);
       this.stage.insertBefore(old, this.screen);
       void leave(old, DUR.quick);
@@ -303,7 +312,8 @@ export class Game {
         hat.style.left = `${x}px`; hat.style.top = `${y}px`;
         play(hat, [{ transform: `translate(${x0 - x}px, ${y0 - y}px)` }, { transform: "none" }], DUR.page, EASE.move);
       } else { hat.style.left = `${x}px`; hat.style.top = `${y}px`; grid.append(hat); pop(hat, .4); }
-      setTimeout(() => this.enter(n), DUR.page + DUR.press);
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.enter(n); }, DUR.page + DUR.press);
     };
     for (const layer of run.map.layers) for (const n of layer) {
       const [x, y] = pos(n);
@@ -350,7 +360,8 @@ export class Game {
       if (kind === "boss") return this.result(true);
       if (kind === "elite") return this.chest(true);
       this.toast(`${ICON.star} +2 打赢啦！`);
-      setTimeout(() => this.map(), 1100);
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.map(); }, 1100);
     });
   }
 
@@ -512,7 +523,8 @@ export class Game {
         if (!ok) this.run.stars += 2;
         sfx("coin");
         this.hud.update(); this.save();
-        setTimeout(() => this.map(), 700);
+        const nav = this.nav;
+        setTimeout(() => { if (this.nav === nav) this.map(); }, 700);
       });
       all.push(b); row.append(b);
     }
@@ -623,7 +635,8 @@ export class Game {
     this.once(rest, () => {
       if (full) this.run.stars += 2; else campHeal(this.run);
       sfx("chime"); this.hud.update(); this.save();
-      setTimeout(() => this.map(), 800); // 停一下，让孩子看到心回来了
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.map(); }, 800); // 停一下，让孩子看到心回来了；这期间点了别的就不再跳
     });
     row.append(rest);
     const errs = this.run.errors.map(id => this.items.find(i => i.id === id)).filter((i): i is Item => !!i && i.kind === "char");
@@ -667,7 +680,7 @@ export class Game {
     row.append(again, back);
     card.append(row);
     this.show("result", card, h("div", "pill stars home-stars", `${ICON.star}<span>${this.profile.stars}</span>`));
-    setTimeout(() => tick(card.querySelector(".bigstars span")!, 0, run.stars), DUR.page); // 这一局得的星星滚上来
+    setTimeout(() => tick(card.querySelector(".bigstars span")!, run.stars), DUR.page); // 这一局得的星星滚上来
     sfx("chime"); if (won) { setTimeout(() => sfx("coin"), 300); this.world.cheer(); }
     void say(won ? "v:win" : "v:lose");
   }
@@ -701,7 +714,7 @@ export class Game {
       if (changed === w.id) { bump(card.querySelector(".pv")!, 1.12); play(btn, [{ opacity: 0 }, { opacity: 1 }], DUR.quick); }
     }
     this.show("shop", back, stars, row);
-    if (before !== undefined) tick(stars.querySelector("span")!, before, this.profile.stars);
+    if (before !== undefined) tick(stars.querySelector("span")!, this.profile.stars);
   }
 
   private wear(id: OutfitId) { this.profile.meta.outfit = id; this.world.setOutfit(id); this.save(); }
