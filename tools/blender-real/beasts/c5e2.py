@@ -1,7 +1,7 @@
 """Qilin, a dragon-headed bronze deer with gilt scales and thunder at its hooves."""
 import math
 
-from mathutils import Vector
+import numpy as np
 
 from common import bone_parent, cord, skin, smooth_path, sphere, sweep
 from form import spiral_relief
@@ -18,7 +18,6 @@ CAST="Gilt bronze scales with baked recesses"
 DETAILS=[
     swatch(CAST,(.51,.337,.193),.52,.67,"bronze"),
     swatch("Honey bronze",(.34,.265,.173),.51,.73),
-    swatch("Deep gilt bronze",(.204,.179,.146),.56,.62),
     swatch("Bronze cloud lip",(.53,.397,.228),.40,.75),
     swatch("Inlaid amber",(.58,.465,.285),.41,.72),
     swatch("Corroded scale plate",(.192,.271,.219),.54,.57,"bronze"),
@@ -92,9 +91,6 @@ def dragon_head(rig,a):
                (-1.547,sign*.141,1.758),(-1.515,sign*.141,1.727)],
                [.035,.022,.001],a["Inlaid amber"]))
         casting(rig,"Dragon nostril, ear rim, tusk and whisker","Head",soul)
-        jaw_parts+=locks("Trailing chin tendril",[(-1.51,sign*.063,1.731),(-1.51,sign*.080,1.650),
-               (-1.56,sign*.095,1.578),(-1.55,sign*.105,1.501)],.037,
-               (a["Deep gilt bronze"],a["Bronze cloud lip"]),normal=(0,sign,.08),curl=.037)
     head=cast_union("Dragon skull with raised snout and cheekbones",forms,bronze,.009,3900)
     bone_parent(head,rig,"Head")
     casting(rig,"Dragon mandible and two curling barbels","Jaw",jaw_parts)
@@ -119,65 +115,79 @@ def dragon_head(rig,a):
 
 
 def carved_flame(a, name, points, size, normal):
-    """Cast a full-rooted curl with flared ribs and a tapered cutting edge."""
-    thickness=(.79,.98,.78,.53,.32,.14,.023)
-    width=(.88,1.00,.83,.64,.40,.22,.021)
+    """Round the cast root and taper the hooked end to a narrow, fluted point."""
+    thickness=(.74,.97,.80,.54,.33,.14,.022)
+    width=(.78,1,.87,.66,.43,.21,.022)
     path=smooth_path([(p,size*d,size*w) for p,d,w in zip(points,thickness,width,strict=True)],3)
-    bronze=a["Honey bronze"]
-    curl=sweep(name,path,bronze,12,normal=normal,
-               ripple=lambda i,t:.23*math.cos(4*t+.40*math.sin(i*.49))+.054*math.cos(8*t))
-    ridge=[]
-    outside=Vector(normal)
-    for i,(p,depth,span) in enumerate(path):
-        tangent=(Vector(path[min(i+1,len(path)-1)][0])-Vector(path[max(i-1,0)][0])).normalized()
-        normal_at=(outside-tangent*tangent.dot(outside)).normalized()
-        across=tangent.cross(normal_at)
-        crown=Vector(p)+normal_at*depth*1.24+across*span*.11*math.sin(i*.26)
-        ridge.append((crown,max(.001,depth*.11),max(.001,span*.082)))
-    lip=sweep("Fine cast lip along the crest",ridge,bronze,5,normal=normal)
-    return [curl,lip]
+    return sweep(name,path,a["Honey bronze"],16,normal=normal,
+                 ripple=lambda i,t:.24*math.cos(4*t+.42*math.sin(i*.40))+.06*math.sin(8*t+.41*i))
+
+
+def polished_tips(points):
+    """Put the brightest wear at the hooks, leaving the cast valleys dark."""
+    def finish(x,y,z,nx,ny,nz):
+        sheen=np.zeros_like(x)
+        for px,py,pz,radius in points:
+            distance=(x-px)**2+(y-py)**2+(z-pz)**2
+            np.maximum(sheen,np.exp(-distance/radius**2),out=sheen)
+        return 0,.87*sheen
+    return finish
 
 
 def mane(rig,a):
-    groups={"Head":[],"Neck":[]}
+    groups={bone:([],[]) for bone in ("Head","Neck","Jaw")}
+
+    def add(bone,points,size,normal):
+        pieces,tips=groups[bone]
+        pieces.append(carved_flame(a,"Tapered mane curl",points,size,normal))
+        tips.append((*points[5],.071 if bone!="Jaw" else .035))
+
     for sign in (-1,1):
-        for tier,count in enumerate((10,12)):
-            parts=[]
-            for i in range(count):
-                t=(i+.35*tier)/(count-.65)
-                x=-1.225+.220*t+.126*tier
-                y=.112+.104*math.sin(math.pi*t*.83)+.024*tier
-                z=2.222-.510*t-.031*tier
-                reach=.34+.184*math.sin(math.pi*t)+.103*math.cos(i*2.26+tier*.51)
-                fall=.024+.155*t+.058*math.sin(i*2.05)
-                hook=.087+.075*math.sin(i*1.87+tier*.71)**2
-                sweep_up=i<3 or (i+tier)%3!=0
-                tip=hook if sweep_up else -hook
+        # Spread the roots down the skull and neck. Stagger the exposed tips in
+        # height and depth so the side view shows individual hooks in each tier.
+        for tier in range(3):
+            for index in range(6):
+                t=index/5
+                x=-1.226+.20*t+.094*tier
+                y=.118+.046*t+.060*tier
+                z=2.273-.483*t-.041*tier+.017*math.sin(index*1.94+tier)
+                reach=.31+.168*math.sin(math.pi*t)+.089*tier+.066*math.cos(index*2.7+tier)
+                rise=.078+.104*math.sin(index*1.92+tier)**2
+                dip=.035+.065*t+.032*math.sin(index*2.8+tier)
+                outward=.051+.025*math.cos(index*1.4+tier)
                 points=[
                     (x,sign*y,z),
-                    (x+.22*reach,sign*(y+.061),z+.059-.024*t),
-                    (x+.51*reach,sign*(y+.120+.021*math.cos(i*1.49)),z+.033-fall*.43),
-                    (x+.76*reach,sign*(y+.163+.023*math.sin(i*2.38)),z-.052-fall*.70+.049*math.cos(i*2.65)),
-                    (x+.97*reach,sign*(y+.143),z-.041-fall*.80+tip*.44),
-                    (x+reach,sign*(y+.123),z-.022-fall*.71+tip*1.16),
-                    (x+reach-.077-.038*t,sign*(y+.093),z+.012-fall*.71+tip*1.39),
+                    (x+.19*reach,sign*(y+.039),z+.060-.030*t),
+                    (x+.45*reach,sign*(y+.077),z+.052-dip),
+                    (x+.72*reach,sign*(y+.094),z-.018-dip),
+                    (x+.96*reach,sign*(y+.078+outward),z-.009-dip+rise*.40),
+                    (x+reach,sign*(y+.064+outward),z+rise*.84-dip*.68),
+                    (x+reach-.070-.028*tier,sign*(y+.067+outward),z+rise-dip*.27),
                 ]
-                parts+=carved_flame(a,"Layered S-shaped mane lock",points,
-                    .048+.013*math.sin(math.pi*t)+.010*math.cos(i*2.9+tier),
-                    (0,sign,.23))
-            groups["Head" if tier==0 else "Neck"].extend(parts)
+                add("Head" if tier==0 or index<2 else "Neck",points,
+                    .044+.013*math.sin(math.pi*t)+.005*tier,(0,sign,.24))
+        for i in range(3):
+            x,y,z=-1.191+.069*i,sign*(.058+.049*i),2.205+.031*i
+            add("Head",[(x,y,z),(x+.058,y+sign*.04,z+.089),
+                (x+.124,y+sign*.123,z+.135),(x+.204,y+sign*.140,z+.095),
+                (x+.303,y+sign*.130,z+.10),(x+.351,y+sign*.114,z+.164),
+                (x+.308,y+sign*.109,z+.225-.021*i)],.045-.004*i,(0,sign,.36))
 
         for i in range(4):
-            x=-1.187+.065*i
-            y=sign*(.049+.052*i)
-            z=2.141+.019*i
-            height=.284+.056*math.sin(i*2.76+.37)
-            reach=.286+.046*i
-            groups["Head"]+=carved_flame(a,"Hooked lock at the crown",[
-                (x,y,z),(x+.068,y+sign*.047,z+.36*height),
-                (x+.155,y+sign*.086,z+.67*height),(x+.79*reach,y+sign*.122,z+.56*height),
-                (x+.97*reach,y+sign*.117,z+.65*height),(x+reach,y+sign*.098,z+.89*height),
-                (x+reach-.050,y+sign*.086,z+height)],.061-.005*i,(0,sign,.31))
+            x=-1.146+.039*i
+            y=sign*(.225+.014*i)
+            z=1.926-.081*i
+            add("Neck",[(x,y,z),(x+.021,y+sign*.050,z-.043),
+                (x+.094,y+sign*.083,z-.083),(x+.159,y+sign*.099,z-.069),
+                (x+.192,y+sign*.105,z-.021),(x+.160,y+sign*.115,z+.024),
+                (x+.110,y+sign*.120,z+.018)],.032+.003*(i%2),(0,sign,.13))
+        for i,length in enumerate((.164,.115,.141,.092)):
+            x,y,z=-1.55+.089*i,sign*(.050+.036*i),1.748+.011*i
+            add("Jaw",[(x,y,z),(x-.026,y+sign*.025,z-.39*length),
+                (x-.039,y+sign*.041,z-.78*length),(x-.010,y+sign*.059,z-length),
+                (x+.039,y+sign*.071,z-.98*length),(x+.055,y+sign*.076,z-.77*length),
+                (x+.036,y+sign*.079,z-.64*length)],.025+.006*(i%2),(-.42,sign,.20))
+
         side="L" if sign==1 else "R"
         clouds=[]
         for i in range(5):
@@ -189,8 +199,8 @@ def mane(rig,a):
                  (x+.228,y+sign*.089,z+.123)],.086-i*.009,a["Weathered flame crest"],
                 normal=(0,sign,.35),curl=.058+.008*(i%3),turn=(-.30,-sign*.16,1),degrees=151))
         casting(rig,"Five gilded cloud crests on shoulder","Cloud."+side,clouds,.62)
-    return [casting(rig,f"Layered carved {bone.lower()} mane",bone,parts,.35)
-            for bone,parts in groups.items()]
+    return [(casting(rig,f"Layered carved {bone.lower()} mane",bone,pieces,.405),polished_tips(tips))
+            for bone,(pieces,tips) in groups.items()]
 
 
 def flank_relief(rig,a):
@@ -208,27 +218,27 @@ def tail(rig,a):
     skin(shaft,rig,lambda v: {"Tail.01":1-min(1,max(0,(v.x-1.10)/.39)),
                              "Tail.02":min(1,max(0,(v.x-1.10)/.39))})
     profiles=[
-        (.106,[(1.59,.024,1.71),(1.76,-.032,1.80),(1.89,-.071,1.93),(1.91,-.091,2.075),
-               (1.85,-.095,2.184),(1.73,-.098,2.210),(1.66,-.083,2.135)]),
-        (.091,[(1.70,.100,1.80),(1.91,.092,1.91),(2.012,.062,2.08),(2.018,.038,2.214),
-               (1.96,.024,2.301),(1.853,.027,2.308),(1.796,.040,2.251)]),
-        (.077,[(1.68,-.037,1.80),(1.74,-.110,1.91),(1.70,-.162,2.014),(1.59,-.187,2.063),
-               (1.46,-.177,2.060),(1.403,-.149,2.005),(1.445,-.142,1.952)]),
-        (.066,[(1.78,.116,1.97),(1.83,.152,2.091),(1.79,.143,2.224),(1.702,.111,2.286),
-               (1.604,.078,2.316),(1.559,.060,2.383),(1.583,.041,2.419)]),
-        (.067,[(1.82,-.024,2.007),(1.92,-.085,2.118),(1.957,-.103,2.260),(1.908,-.123,2.370),
-               (1.811,-.106,2.423),(1.731,-.083,2.411),(1.690,-.056,2.365)]),
-        (.064,[(1.69,-.034,1.775),(1.80,-.112,1.829),(1.91,-.159,1.892),(1.99,-.173,1.989),
-               (2.001,-.165,2.078),(1.955,-.156,2.125),(1.907,-.151,2.109)]),
-        (.057,[(1.86,.085,1.95),(1.984,.125,2.021),(2.068,.143,2.111),(2.088,.130,2.203),
-               (2.042,.116,2.267),(1.983,.103,2.285),(1.946,.091,2.235)]),
-        (.052,[(1.68,.048,1.793),(1.612,-.018,1.884),(1.522,-.084,1.926),(1.423,-.111,1.896),
-               (1.370,-.103,1.843),(1.381,-.077,1.789),(1.424,-.065,1.783)]),
+        (.082,[(1.60,.022,1.71),(1.76,-.034,1.81),(1.89,-.084,1.96),(1.94,-.112,2.086),
+               (1.87,-.118,2.201),(1.74,-.120,2.224),(1.67,-.113,2.137)]),
+        (.067,[(1.68,.110,1.76),(1.89,.114,1.88),(2.020,.102,2.04),(2.064,.105,2.20),
+               (2.010,.099,2.301),(1.901,.093,2.334),(1.828,.086,2.270)]),
+        (.062,[(1.68,-.099,1.80),(1.748,-.147,1.94),(1.687,-.183,2.050),(1.563,-.191,2.079),
+               (1.450,-.185,2.049),(1.406,-.177,1.992),(1.451,-.159,1.934)]),
+        (.053,[(1.77,.126,1.95),(1.826,.164,2.087),(1.778,.174,2.216),(1.655,.159,2.274),
+               (1.538,.145,2.301),(1.499,.126,2.369),(1.543,.108,2.420)]),
+        (.056,[(1.817,-.034,2.004),(1.941,-.065,2.117),(1.974,-.083,2.266),(1.904,-.082,2.390),
+               (1.798,-.071,2.434),(1.712,-.063,2.408),(1.677,-.051,2.355)]),
+        (.054,[(1.69,-.012,1.775),(1.80,-.085,1.826),(1.918,-.178,1.883),(2.031,-.195,1.990),
+               (2.072,-.193,2.090),(2.031,-.181,2.153),(1.959,-.169,2.147)]),
+        (.046,[(1.86,.059,1.943),(1.982,.131,2.010),(2.097,.185,2.079),(2.150,.207,2.175),
+               (2.119,.196,2.252),(2.063,.176,2.291),(1.998,.151,2.279)]),
+        (.044,[(1.68,.023,1.773),(1.61,-.027,1.843),(1.508,-.089,1.881),(1.416,-.113,1.860),
+               (1.373,-.110,1.800),(1.398,-.096,1.753),(1.447,-.082,1.745)]),
     ]
-    parts=[]
-    for width,points in profiles:
-        parts+=carved_flame(a,"Tapering bronze flame tongue",points,width,(0,-1,.17))
-    return casting(rig,"Layered S-curled tail flame","Tail.02",parts,.49)
+    pieces=[carved_flame(a,"Separate gilded tail hook",points,width,(0,-1,.17))
+            for width,points in profiles]
+    tips=[(*points[5],.071) for _,points in profiles]
+    return casting(rig,"Eight gilded flame curls","Tail.02",pieces,.51),polished_tips(tips)
 
 
 def sparks(rig,a):
@@ -273,10 +283,13 @@ def sculpt(rig):
 
     emboss(body,dragon_scales,.004)
     gold=((.359,.274,.167),(.65,.487,.275),(.127,.170,.130),.48,.65)
-    purple_gold=((.286,.204,.190),(.61,.414,.254),(.123,.104,.165),.50,.65)
+    purple_gold=((.285,.198,.227),(.701,.497,.271),(.108,.078,.135),.52,.64)
+    tail_gold=((.413,.301,.155),(.745,.562,.311),(.162,.096,.084),.49,.68)
+    tail_mesh,tail_wear=finial
     return relief_bake(a,"Qilin engraved bronze",[
         (body,gold,dragon_scales),(head,gold,None),
-        *((mesh,purple_gold,None) for mesh in (*mantle,finial)),
+        *((mesh,purple_gold,wear) for mesh,wear in mantle),
+        (tail_mesh,tail_gold,tail_wear),
     ],tile=672)
 
 
