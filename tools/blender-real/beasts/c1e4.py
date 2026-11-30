@@ -21,13 +21,13 @@ HAZE = (("Front.L",(-.91,.77,2.29),(-.69,.84,2.48),(-.46,.80,2.60),.10),
 LEGS = legs_from(
     ((-.95,.578,1.67),(-1.18,.605,.76),(-1.07,.65,.253),(-1.32,.657,.082)),
     ((1.03,.531,1.51),(.80,.548,.80),(1.21,.599,.260),(1.03,.61,.076)),stagger=.19)
-TAIL = [(1.46,0,1.85),(1.80,.10,1.51),(2.071,.25,1.57),(2.12,.37,1.92)]
+TAIL = [(1.46,0,1.85),(1.82,.19,1.55),(2.12,.42,1.66),(2.14,.54,2.07)]
 JOINTS = [(1.08,0,1.73),(-.68,0,1.87),(-1.18,0,2.02),(-1.62,0,2.10),
           (-1.65,0,1.97),(-2.03,0,1.81)]
 DETAILS = (
     swatch("Stone",(.206,.185,.166),.52,.62,"metal"),
-    swatch("Hammered mane",(.345,.238,.152),.47,.67,"metal"),
-    swatch("Deep mane bronze",(.269,.229,.166),.58,.55,"metal"),
+    swatch("Hammered mane",(.299,.213,.145),.51,.67,"metal"),
+    swatch("Deep mane bronze",(.222,.190,.140),.58,.55,"metal"),
     swatch("Highlight",(.37,.295,.192),.51,.72,"metal"),
     swatch("Recess",(.077,.055,.052),.75,.32),
     swatch("Metal",(.461,.294,.205),.50,.68,"metal"),
@@ -107,78 +107,124 @@ def face(rig,a):
     return cast
 
 
+def bronze_finish():
+    labels={"Hammered mane","Deep mane bronze"}
+    finish=mane_finish(abraded_swatches("Metal","Claw","Rim","Inlay","Highlight"),labels)
+
+    def polish(name,base,orm,normal):
+        finish(name,base,orm,normal)
+        if name not in labels:
+            return
+        v,u=np.mgrid[0:1:complex(0,len(base)),0:1:complex(0,len(base))]
+        rib=(.5+.5*np.cos(8*math.pi*u))**3
+        wear=np.clip((v-.57)/.43,0,1)**1.3*(.20+.80*rib)
+        edge=np.array((.543,.365,.206),dtype=np.float32)
+        base[:]+=wear[...,None]*(edge-base)*.57
+        orm[:,:,1]=np.clip(orm[:,:,1]-.25*wear,.22,1)
+        orm[:,:,2]=np.clip(orm[:,:,2]+.19*wear,0,1)
+    return polish
+
+
 def mane(rig,a):
-    # The crown sweeps down into a saddle of bronze, with its lower curls
-    # in front of the shoulder cuirass and the upper curls above its rim.
     crown=[]
-    for i in range(9):
-        lane=(i-4)/4
-        y=.422*lane+.028*math.sin(i*2.7)
-        x=-1.65+.105*abs(lane)+.040*math.sin(i*1.9)
-        z=2.421+.106*(1-abs(lane))+.062*math.sin(i*2.02)
-        tip=.43+.242*math.sin(i*1.47)**2
-        swell=.072*math.sin(i*2.11+.41)
-        crown.append(flame_lock("Interlocking curls above the bison poll",[
-            (x,y,z), (x+.077,y*1.09,z+.168), (x+.200,y*1.16,z+.252+swell),
-            (x+tip*.59,y*1.25,z+.289+swell), (x+tip*.86,y*1.30,z+.279+swell*.6),
-            (x+tip,y*1.30,z+.327), (x+tip-.009,y*1.27,z+.404+swell*.5),
-            (x+tip-.117,y*1.23,z+.431+swell*.58),
-        ],.082+.018*(1-abs(lane)),a["Hammered mane"],(0,lane*.52,1)))
-    fixture("Swept bronze crown with turned hooks",rig,"Head",crown,ratio=.67)
+    for i in range(11):
+        t=(i-5)/5
+        x=-1.60+.129*abs(t)+.048*math.sin(i*2.1)
+        y=.467*t
+        z=2.415+.112*(1-abs(t))+.047*math.sin(i*1.91)
+        span=.54+.24*math.sin(i*1.87)**2
+        lift=.088*math.sin(i*2.51+.7)
+        crown.append(flame_lock("Volume of the rear crown",[
+            (x,y,z),(x+.093,y*1.09,z+.189),(x+.224,y*1.18,z+.319+lift*.69),
+            (x+span*.53,y*1.23,z+.371+lift),(x+span*.77,y*1.29,z+.355+lift),
+            (x+span,y*1.28,z+.359+lift*.68),(x+span+.010,y*1.24,z+.456+lift*.86),
+            (x+span-.103,y*1.20,z+.501+lift),
+        ],.086+.018*(1-abs(t)),a["Hammered mane"],(0,t*.65,1),fullness=.80))
+    fixture("Raised swept crown of the bronze mane",rig,"Head",crown,ratio=.56)
 
     for sign,label in SIDES:
-        shoulder=[]
-        for row,(root_z,root_y,span) in enumerate(((2.72,.36,.77),(2.47,.51,.80),(2.20,.47,.70))):
+        mantle=[]
+        # Overlapping rows follow the outward crest, the neck and then the chest.
+        # Upper tips pass above the shoulder plate while lower folds lead its front edge.
+        for row,(z0,y0,span,fall) in enumerate(((2.75,.37,.78,.11),(2.54,.52,.83,.18),
+                                                 (2.30,.59,.70,.30))):
             for i in range(5):
-                t=i/4
-                x=-1.58+.125*i-.062*row
-                y=root_y+.040*i+.033*math.cos(i*2.34+row)
-                z=root_z-.097*t+.065*math.sin(i*2.6+row)
-                length=span+.085*math.sin(i*2.0+row)
-                fall=(.105,.218,.314)[row]+.030*math.cos(i*1.73)
-                shoulder.append(flame_lock("Overlapping back-swept shoulder flame",[
-                    (x,sign*y,z), (x+length*.13,sign*(y+.092),z+.115),
-                    (x+length*.35,sign*(y+.205),z+.080),
-                    (x+length*.59,sign*(y+.222),z-fall*.47),
-                    (x+length*.83,sign*(y+.241),z-fall),
-                    (x+length,sign*(y+.217),z-fall+.019),
-                    (x+length+.040,sign*(y+.180),z-fall+.108),
-                    (x+length-.056,sign*(y+.152),z-fall+.190+.048*math.sin(i*1.74+row)),
-                ],.111-.016*row,a["Hammered mane" if (i+row)%4 else "Deep mane bronze"],(0,sign,.44)))
-        fixture(f"Layered bronze mantle on {label} shoulder",rig,"Neck",shoulder,ratio=.60)
+                x=-1.57+.135*i-.066*row+.043*math.cos(1.6*i+row)
+                z=z0-.115*i/4+.052*math.sin(i*2.52+row)
+                y=y0+.043*i+.044*math.sin(i*1.7+row)
+                length=span+.081*math.sin(i*2.1+row)
+                curl=.224+.077*math.cos(i*1.63+row)
+                return_x=.079+.048*math.sin(i*1.89+row)
+                mantle.append(flame_lock("Back-swept shoulder mane hook",[
+                    (x,sign*y,z),(x+length*.11,sign*(y+.084),z+.139),
+                    (x+length*.29,sign*(y+.181),z+.113),
+                    (x+length*.57,sign*(y+.234),z-fall*.34),
+                    (x+length*.80,sign*(y+.234),z-fall),
+                    (x+length,sign*(y+.216),z-fall+.024),
+                    (x+length+.023,sign*(y+.190),z-fall+curl*.57),
+                    (x+length-return_x,sign*(y+.155),z-fall+curl),
+                ],.129-.017*row,a["Hammered mane" if (i+row)%3 else "Deep mane bronze"],
+                    (0,sign,.50),fullness=.78))
+
+        # A separate low course closes the gap between the jaw and the chest armor.
+        for i in range(5):
+            t=i/4
+            x=-1.605+.25*t
+            y=.391+.246*t
+            z=2.004-.190*t
+            length=.46+.119*t
+            drop=.27+.10*math.sin(i*1.68+.21)**2
+            mantle.append(flame_lock("Descending bronze curl over the neck root",[
+                (x,sign*y,z),(x+.045,sign*(y+.096),z-.035),
+                (x+.116,sign*(y+.177),z-drop*.53),
+                (x+.236,sign*(y+.210),z-drop),
+                (x+length*.81,sign*(y+.192),z-drop-.003),
+                (x+length,sign*(y+.157),z-drop+.042),
+                (x+length+.023,sign*(y+.119),z-drop+.123),
+                (x+length-.054,sign*(y+.084),z-drop+.173),
+            ],.101-.012*t,a["Deep mane bronze" if i%2 else "Hammered mane"],(-.39,sign,.21)))
+        fixture(f"Full shoulder and chest mane {label}",rig,"Neck",mantle,ratio=.51)
 
         beard=[]
-        for i in range(6):
-            x=-2.064+.104*i
-            y=.185+.058*i
-            z=1.77+.068*i
-            drop=.29+.145*math.sin(i*1.6)**2
-            beard.append(flame_lock("Dropped and recurved beard lock",[
-                (x,sign*y,z),(x+.013,sign*(y+.041),z-.093),
-                (x+.070,sign*(y+.093),z-drop*.84),
-                (x+.157,sign*(y+.121),z-drop),
-                (x+.242,sign*(y+.106),z-drop+.033),
-                (x+.286,sign*(y+.073),z-drop+.089),
-                (x+.264,sign*(y+.050),z-drop+.147),
-                (x+.208,sign*(y+.037),z-drop+.156),
-            ],.073+.009*(i%2),a["Hammered mane"],(-.26,sign,.27)))
-        fixture(f"Curled beard and lower neck {label}",rig,"Jaw",beard,ratio=.64)
+        for i in range(5):
+            x=-2.051+.115*i
+            y=.182+.046*i
+            z=1.747+.068*i
+            drop=.244+.165*math.sin(i*1.6+.41)**2
+            sweep=.279+.081*math.sin(i*1.23)**2
+            beard.append(flame_lock("Returning jaw and chin hook",[
+                (x,sign*y,z),(x+.006,sign*(y+.038),z-.093),
+                (x+.053,sign*(y+.086),z-drop*.72),
+                (x+.142,sign*(y+.116),z-drop),
+                (x+sweep*.79,sign*(y+.107),z-drop+.009),
+                (x+sweep,sign*(y+.078),z-drop+.090),
+                (x+sweep-.008,sign*(y+.061),z-drop+.166),
+                (x+sweep-.084,sign*(y+.046),z-drop+.195),
+            ],.080+.012*(i%2),a["Hammered mane"],(-.33,sign,.31)))
+        fixture(f"Falling chin and cheek curls {label}",rig,"Jaw",beard,ratio=.55)
 
-    tassel=[]
-    for i in range(8):
-        lane=(i-3.5)/3.5
-        y=.37+lane*.123
-        x=2.08+.042*math.sin(i*2.4)
-        z=1.76+.051*(i%4)
-        span=.31+.086*math.sin(i*1.77)
-        tassel.append(flame_lock("Large returning curl of the bronze tail",[
-            (x-.12,y,z-.17),(x+.038,y,z-.136),(x+.151,y+.024,z-.057),
-            (x+.174,y+.026,z+span*.24),(x+.105,y+.011,z+span*.58),
-            (x-.007,y-.023,z+span*.77),(x-.135,y-.032,z+span*.76),
-            (x-.211,y-.019,z+span*.93),
-        ],.095+.018*math.sin(i*1.65)**2,a["Hammered mane" if i%3 else "Deep mane bronze"],
-            (0,1,.21)))
-    fixture("Full splayed returning tail plume",rig,"Tail.03",tassel,ratio=.51)
+
+def tail_plume(rig,a):
+    curls=[]
+    for i in range(11):
+        lane=(i-5)/5
+        x=2.070+.045*math.cos(i*2.34)
+        y=.527+lane*.158
+        z=1.861+.037*(i%4)
+        # Three staggered lengths fan outward from the same, narrow tail root.
+        rise=(.46,.37,.29)[i%3]+.050*math.cos(i*1.37)
+        reach=(.239,.209,.176)[i%3]+.031*math.cos(i*1.83)
+        turn=(.215,.148,.094)[i%3]
+        spread=.043*lane
+        curls.append(flame_lock("Broad backward hook of the full bronze tail plume",[
+            (x-.117,y*.45+.288,z-.177),(x+.040,y*.71+.151,z-.130),
+            (x+reach*.78,y+.042,z-.012),(x+reach,y+.052+spread,z+rise*.35),
+            (x+reach*.68,y+.044+spread,z+rise*.78),(x+.031,y+.011+spread,z+rise),
+            (x-turn*.58,y-.026+spread,z+rise*.97),
+            (x-turn,y-.044+spread,z+rise*1.14+.045*math.sin(i*1.71)),
+        ],.101+.020*(1-abs(lane)),a["Hammered mane" if i%4 else "Deep mane bronze"],
+            (0,1,.23),fullness=.79))
+    fixture("Broad rising cluster of bronze tail curls",rig,"Tail.03",curls,ratio=.48)
 
 
 def plates(rig,a,body):
@@ -198,8 +244,7 @@ def plates(rig,a,body):
 
 def sculpt(rig):
     a=guardian_palette("Kui bronze","bronze",details=DETAILS,
-                       customize=mane_finish(abraded_swatches("Metal","Claw","Rim","Inlay","Highlight"),
-                                             {"Hammered mane","Deep mane bronze"}))
+                       customize=bronze_finish())
     body=torso(rig,a,LEGS,
         ([(-1.46,0,1.68),(-1.20,0,1.76),(-.81,0,1.78),(-.41,0,1.74),
           (.02,0,1.69),(.48,0,1.64),(.89,0,1.61),(1.27,0,1.66),(1.55,0,1.74)],
@@ -212,6 +257,7 @@ def sculpt(rig):
     emboss(body,marks)
     tail_lofts(rig,a,TAIL,[(.129,.129),(.096,.112),(.078,.088),(.042,.052)])
     mane(rig,a)
+    tail_plume(rig,a)
     plates(rig,a,body)
     bronze=Finish((.205,.183,.151),(.084,.117,.091),(.366,.258,.155),
                   (.46,.32,.19),.59,.62,.65,groove_depth=.015,edge_height=.015)

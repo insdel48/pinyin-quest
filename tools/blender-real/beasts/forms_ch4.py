@@ -332,7 +332,7 @@ def side_plate(rig,a,index,bone,x,y,z,sign,width,height,finish,*,pattern=THUNDER
 
 
 def animate_guardian(rig, legs, tails, *, gait="pounce", wings=False, drop=.54, rise_limit=.025,
-                     wing_amplitude=1):
+                     wing_amplitude=1, idle_wing=3):
     def pose(offset=(0,0,0), chest=0, neck=0, head=0, jaw=0, tail=0, wing=0,
              feet=None, phase=0):
         pitch = (0,1,0)
@@ -363,8 +363,8 @@ def animate_guardian(rig, legs, tails, *, gait="pounce", wings=False, drop=.54, 
         strike_feet = {"Front.L":(-.50,0,.21),"Front.R":(-.20,0,.095)}
         lower_feet = {"Front.L":(-.24,0,.021),"Front.R":(-.12,0,.025)}
     animate_clips(rig,{
-        "Idle":{0:stand,15:pose((.006,0,.014),2,1,-2,0,5,3),
-                30:stand,45:pose((0,0,-.015),-2,-2,2,1,-5,-3,phase=1),60:stand},
+        "Idle":{0:stand,15:pose((.006,0,.014),2,1,-2,0,5,idle_wing),
+                30:stand,45:pose((0,0,-.015),-2,-2,2,1,-5,-idle_wing,phase=1),60:stand},
         "Roar":{0:stand,6:pose((.045,0,-.075),-5,-6,2,-2,-7,-12),
                 13:pose((.015,0,.018),6,13,15,-25,12,23,phase=.5),
                 21:pose((.023,0,.025),8,14,20,-29,16,17,phase=1.1),
