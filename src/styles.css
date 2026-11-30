@@ -136,8 +136,9 @@ svg { display: block; }
 .card { width: 100px; height: 112px; display: grid; place-items: center; font-family: var(--f-py); font-size: 46px; color: #f8dea0; background: var(--bronze); border: 1.5px solid var(--line); border-radius: 8px; box-shadow: 0 10px 22px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 220, 150, .25); touch-action: none; }
 .card.used { opacity: .25; transform: translateY(4px) scale(.94); pointer-events: none; }
 .card.lifted { opacity: .35; transform: scale(.96); }
-.card.gone { opacity: 0; transform: translateY(40px) rotate(12deg); pointer-events: none; }
-.card.drag { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; scale: 1.08; rotate: -3deg; box-shadow: 0 0 24px var(--glow), 0 16px 30px rgba(0, 0, 0, .6); transition: none; will-change: transform; }
+.card.gone { pointer-events: none; } /* 扫走的动画由脚本做（减少动态效果时只淡出） */
+.drag-ghost { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; will-change: transform; }
+.drag-ghost .card { scale: 1.08; rotate: -3deg; box-shadow: 0 0 24px var(--glow), 0 16px 30px rgba(0, 0, 0, .6); transition: none; }
 .flyer { position: absolute; left: 0; top: 0; z-index: 7; pointer-events: none; font-family: var(--f-py); color: #f8dea0; text-shadow: 0 0 12px var(--glow); white-space: nowrap; will-change: transform; }
 .mouth { left: 0; top: 0; pointer-events: none; animation: appear var(--dur-base) var(--ease-pop); }
 

@@ -94,6 +94,7 @@ export class Battle {
   private async start() {
     const { run, profile } = this.g;
     startBattle(run);
+    this.g.hud.update(); // 竹盾等每场重置的东西马上显示成可用
     if (this.story) {
       // 冒险故事：一个敌人，几句话打完它
       this.bossQueue = this.story.questions.map(q => ({ q, weak: false }));
@@ -197,7 +198,7 @@ export class Battle {
     this.slots = syl.parts.map(() => null);
     const texts = makeCards(syl, this.g.rng, syl.kind === "three" ? 6 : 5);
     this.endDrag()?.remove();
-    this.inbound.forEach(f => f?.cancel()); this.inbound = [];
+    this.inbound.forEach(f => f?.cancel()); this.inbound = []; this.flights.clear();
     this.hand.replaceChildren(); this.hand.classList.remove("rest");
     this.cards = texts.map((text, i) => {
       const el = h("div", "card", text);
@@ -253,6 +254,7 @@ export class Battle {
       const val = look === "toned" ? syl.lastToned : this.slots[i] ?? "";
       this.row.set(i, val, look, ghost, i === arrive);
     });
+    this.remeasureDrag();
   }
   private toStage = (p: { clientX: number; clientY: number }) => this.g.toStage(p);
   private cardCenter(c: Card): Pt {
@@ -266,6 +268,8 @@ export class Battle {
    * 松手放进最近的格子，离得远就飞回原位。换手牌、离开拼卡、战斗结束时由 endDrag 统一收掉。
    */
   private drag: { c: Card; id: number; x: number; y: number; moved: boolean; ghost: HTMLDivElement | null; near: number | null; centers: Pt[] } | null = null;
+  /** 格子变了（另一根手指取走了长字母，整排重新居中）：拖着的命中位置跟着更新 */
+  private remeasureDrag() { const d = this.drag; if (d?.ghost) d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); }
   private endDrag(): HTMLDivElement | null {
     const d = this.drag;
     if (!d) return null;
@@ -289,14 +293,16 @@ export class Battle {
       if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) {
         if (this.phase !== "spell") { this.endDrag(); return; }
         d.moved = true;
-        const g = c.el.cloneNode(true) as HTMLDivElement; g.className = "card drag";
-        g.style.width = `${100 * s()}px`; g.style.height = `${112 * s()}px`; g.style.fontSize = `${46 * s()}px`;
-        g.style.transform = at(e.clientX, e.clientY);
+        // 外层只管跟着手指走；里面的卡片做“拿起来”（从原位过来、放大、歪一点），两者互不干扰
+        const g = h("div", "drag-ghost"), card = c.el.cloneNode(true) as HTMLDivElement;
+        card.className = "card";
+        card.style.width = `${100 * s()}px`; card.style.height = `${112 * s()}px`; card.style.fontSize = `${46 * s()}px`;
+        g.append(card); g.style.transform = at(e.clientX, e.clientY);
         document.body.append(g); d.ghost = g;
         c.el.classList.add("lifted");
-        d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); // 格子在拖的时候不会动，量一次
+        d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); // 拖之前量一次，格子变了由 remeasureDrag 更新
         const r = c.el.getBoundingClientRect();
-        play(g, [{ translate: `${r.left - (e.clientX - 50 * s())}px ${r.top - (e.clientY - 150 * s())}px`, scale: "1", rotate: "0deg" }, { translate: "0 0", scale: "1.08", rotate: "-3deg" }], DUR.quick);
+        play(card, [{ translate: `${r.left - (e.clientX - 50 * s())}px ${r.top - (e.clientY - 150 * s())}px`, scale: "1", rotate: "0deg" }, { translate: "0 0", scale: "1.08", rotate: "-3deg" }], DUR.quick);
       }
       if (!d.ghost) return;
       d.ghost.style.transform = at(e.clientX, e.clientY);
@@ -317,9 +323,10 @@ export class Battle {
       sfx("back");
       if (!g) return;
       if (reducedMotion()) { g.remove(); return; }
-      const r = c.el.getBoundingClientRect(), from = g.style.transform;
-      g.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`; g.style.scale = "1"; g.style.rotate = "0deg";
-      g.animate([{ transform: from, scale: "1.08", rotate: "-3deg" }, { transform: g.style.transform, scale: "1", rotate: "0deg" }], { duration: DUR.base, easing: EASE.out }).finished.then(() => g.remove(), () => g.remove());
+      const r = c.el.getBoundingClientRect(), from = g.style.transform, card = g.firstElementChild as HTMLElement;
+      g.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`; card.style.scale = "1"; card.style.rotate = "0deg";
+      card.animate([{ scale: "1.08", rotate: "-3deg" }, { scale: "1", rotate: "0deg" }], { duration: DUR.base, easing: EASE.out });
+      g.animate([{ transform: from }, { transform: g.style.transform }], { duration: DUR.base, easing: EASE.out }).finished.then(() => g.remove(), () => g.remove());
     });
     const cancel = (e: PointerEvent) => { if (mine(e)) this.endDrag()?.remove(); };
     c.el.addEventListener("pointercancel", cancel);
@@ -338,7 +345,7 @@ export class Battle {
     if (hasVoice("p:" + c.text)) void say("p:" + c.text);
     this.paint(undefined, i); // 先换好格子（宽度可能变），再量落点
     this.inbound[i]?.cancel();
-    this.inbound[i] = fly(this.root, c.text, from ?? this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT);
+    this.inbound[i] = this.flyCard(c, from ?? this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT);
     this.hideDemo();
     this.scheduleCheck();
   }
@@ -360,12 +367,20 @@ export class Battle {
 
   /** 字母从第 from 格飞回它的卡片，卡片重新亮起来；还在往这一格飞的字母直接收掉 */
   private inbound: ({ cancel(): void } | null)[] = [];
+  /** 一张卡同一时间只有一个字母在飞：新的一段开始时，上一段（不管飞向哪）直接收掉 */
+  private flights = new Map<Card, { cancel(): void }>();
+  private flyCard(c: Card, from: Pt, to: Pt, s0: number, s1: number) {
+    this.flights.get(c)?.cancel();
+    const f = fly(this.root, c.text, from, to, s0, s1);
+    this.flights.set(c, f);
+    return f;
+  }
   private returnCard(text: string, from: number) {
     this.inbound[from]?.cancel(); this.inbound[from] = null;
     const c = this.cards.find(k => k.used && !k.gone && k.text === text);
     if (!c) return;
     c.used = false; c.el.classList.remove("used");
-    fly(this.root, text, this.row.center(from, this.toStage), this.cardCenter(c), SLOT_FONT, 46);
+    this.flyCard(c, this.row.center(from, this.toStage), this.cardCenter(c), SLOT_FONT, 46);
   }
 
   private ghostState(): Record<number, string> {
@@ -564,7 +579,7 @@ export class Battle {
       this.slots[i] = syl.parts[i];
       const c = this.cards.find(k => !k.used && !k.gone && k.text === syl.parts[i]);
       this.paint({ [i]: "hl" }, c ? i : -1);
-      if (c) { c.used = true; c.el.classList.add("used"); this.inbound[i] = fly(this.root, c.text, this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT); }
+      if (c) { c.used = true; c.el.classList.add("used"); this.inbound[i] = this.flyCard(c, this.cardCenter(c), this.row.center(i, this.toStage), 46, SLOT_FONT); }
       if (hasVoice("p:" + syl.parts[i])) await say("p:" + syl.parts[i]); else await wait(500);
       await wait(250);
     }

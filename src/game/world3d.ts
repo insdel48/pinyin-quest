@@ -233,22 +233,22 @@ export class World {
 
   /**
    * 远景换图：第一次直接放上，之后新图在上层淡入盖住旧图。
-   * 淡到一半又换：上层已经过半就把它当成底图，否则保留原底图，上层换成新图从当前透明度接着淡；目标没变就让它继续淡完。
+   * 淡到一半又要换（连着点不同章节的神兽）：不打断这一段，记下最新的目标，淡完再从这张接着淡过去，画面不跳。
    */
   private bgFade = 0;
+  private bgWant: THREE.Texture | null = null;
   private crossfadeBg(t: THREE.Texture) {
     const a = this.bg.material, b = this.bgNext.material;
-    const fading = this.bgNext.visible && !!b.map;
-    if (fading && b.map === t) return;
-    const me = ++this.bgFade; // 之前的淡入回调全部作废
-    if (fading && b.opacity >= 0.5) { a.map = b.map; a.needsUpdate = true; b.opacity = 0; }
-    if (!a.map || reducedMotion()) { a.map = t; a.needsUpdate = true; this.bgNext.visible = false; return; }
-    if (a.map === t) { this.bgNext.visible = false; return; }
-    const from = fading ? b.opacity : 0;
-    b.map = t; b.needsUpdate = true; b.opacity = from; this.bgNext.visible = true;
-    this.anim(DUR.page, k => { if (me === this.bgFade) b.opacity = from + (1 - from) * k * k * (3 - 2 * k); }, () => {
+    if (!a.map || reducedMotion()) { ++this.bgFade; this.bgWant = null; a.map = t; a.needsUpdate = true; this.bgNext.visible = false; b.opacity = 0; return; }
+    if (this.bgNext.visible) { this.bgWant = t; return; }
+    if (a.map === t) return;
+    b.map = t; b.needsUpdate = true; b.opacity = 0; this.bgNext.visible = true;
+    const me = ++this.bgFade;
+    this.anim(DUR.page, k => { if (me === this.bgFade) b.opacity = k * k * (3 - 2 * k); }, () => {
       if (me !== this.bgFade) return;
       a.map = t; a.needsUpdate = true; this.bgNext.visible = false; b.opacity = 0;
+      const next = this.bgWant; this.bgWant = null;
+      if (next && next !== t) this.crossfadeBg(next);
     });
   }
 
@@ -288,7 +288,10 @@ export class World {
     f.root.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) (o as THREE.SkinnedMesh).skeleton.dispose(); });
   }
 
+  /** 每换一次神兽加一：出招、扑咬、净化这些演出只作用在发起时的那只神兽上，换了（比如跳过新手关）就不再碰新来的 */
+  private foeEpoch = 0;
   private loadFoe(model: string | null) {
+    this.foeEpoch++;
     const old = this.foe;
     if (old) {
       // 旧神兽从当前透明度淡出再移走（已经被净化隐去的直接移走）
@@ -391,6 +394,7 @@ export class World {
   attack(hit: boolean, onLand: () => void, power: Power = "light", label = "", ch = "") {
     if (hit && power === "finisher") { void this.finisher(onLand, label, ch); return; }
     this.heroActor?.play("Cast");
+    const ep = this.foeEpoch;
     const lead = (this.heroActor?.duration("Cast") ?? 0.7) * 0.5;
     this.glowPulse(0.9);
     this.anim(lead * 1000, () => {}, () => {
@@ -398,7 +402,7 @@ export class World {
       const A = this.muzzle();
       const B = hit ? this.foeCore().add(V(-0.2, 0, 0.6)) : V(this.foeX - 1.6, 0.3, 1.2);
       this.fly(A, B, hit ? 230 : 330, power === "heavy" ? 0.9 : 0.65, ch || "", () => {
-        if (hit) this.impact(power === "heavy" ? 1 : 0.6, label);
+        if (hit && ep === this.foeEpoch) this.impact(power === "heavy" ? 1 : 0.6, label);
         else { this.sparks(B, 8, 0.4, 0xbfd4ff); this.shake(0.04, 0.12); sfx("miss"); }
         onLand();
       });
@@ -441,7 +445,7 @@ export class World {
 
   private async finisher(onLand: () => void, label: string, ch: string) {
     // 往前踏一步、护腕举在胸前蓄力：金光往护腕里收
-    const step = 0.6;
+    const step = 0.6, ep = this.foeEpoch;
     this.heroActor?.loop("Charge", 0.15);
     sfx("whoosh");
     await new Promise<void>(r => this.anim(200, k => { this.heroDX = step * (1 - (1 - k) ** 3); }, r));
@@ -455,6 +459,7 @@ export class World {
     this.charge = 0;
     this.flash(0.25, "#ffe6b0"); this.shake(0.1, 0.15);
     await new Promise<void>(r => this.fly(this.muzzle(), this.foeCore().add(V(-0.3, 0.1, 0.7)), 260, 2.2, ch, r));
+    if (ep !== this.foeEpoch) { this.anim(500, k => { this.heroDX = step * (1 - k); }); onLand(); return; } // 神兽已经换了：收招，不打新来的那只
     const at = this.foeCore();
     this.flash(0.75, "#fff3d6");
     this.hitT = this.gt; this.hitPower = 1.4;
@@ -481,16 +486,18 @@ export class World {
     sfx("whoosh");
     this.shake(0.12, 0.9);
     this.mist(this.foeCore(), 40, 2.4);
-    this.anim(1400, k => { this.foeGlow = 1 + Math.sin(k * Math.PI) * 1.5; }, () => { this.foeGlow = 1; });
+    const ep = this.foeEpoch;
+    this.anim(1400, k => { if (ep === this.foeEpoch) this.foeGlow = 1 + Math.sin(k * Math.PI) * 1.5; }, () => { if (ep === this.foeEpoch) this.foeGlow = 1; });
   }
 
   /** 神兽扑过来挥爪，小乐被打得后仰。onBite 返回 false 表示被挡住 */
   lunge(onBite: () => boolean) {
-    const from = this.foeX, foe = this.foe;
+    const from = this.foeX, foe = this.foe, ep = this.foeEpoch; // 模型晚到也算同一只：按换神兽的次数认，不按模型对象认
     const reach = (foe?.actor.duration("Attack") ?? 1) * 0.5;
     foe?.actor.play("Attack");
     sfx("whoosh");
-    this.anim(reach * 1000, k => { this.foeX = from + (HERO_X + 2.4 - from) * (k * k); }, () => {
+    this.anim(reach * 1000, k => { if (ep === this.foeEpoch) this.foeX = from + (HERO_X + 2.4 - from) * (k * k); }, () => {
+      if (ep !== this.foeEpoch) return; // 已经离开这场战斗：不再咬、不再扣心
       const hurt = onBite();
       const [hx, hy] = this.toStage(HERO_X, 1.4, HERO_Z);
       if (hurt) {
@@ -501,7 +508,7 @@ export class World {
       } else {
         this.floatText(hx + 80, hy - 40, "挡住！"); this.shockwave(V(HERO_X + 0.6, 1, HERO_Z), 1.2); this.shake(0.08, 0.2);
       }
-      this.anim(520, k => { this.foeX = HERO_X + 2.4 + (from - HERO_X - 2.4) * (1 - (1 - k) ** 3); });
+      this.anim(520, k => { if (ep === this.foeEpoch) this.foeX = HERO_X + 2.4 + (from - HERO_X - 2.4) * (1 - (1 - k) ** 3); });
     });
   }
 
@@ -514,11 +521,12 @@ export class World {
     this.mist(this.foeCore(), 60, 2.2);
     const gold = new THREE.Color(GOLD);
     this.anim(dur * 1000, k => {
+      if (this.foe !== foe) return;
       this.foeGlow = 1 - k;
       foe.glow.forEach(m => m.emissive.lerp(gold, 0.04));
       if (rnd() < 0.5) { const p = this.foeCore().add(V(rnd() * 2 - 1, rnd() * 1.5 - 0.5, rnd() - 0.5)); this.emit(p, V(0, 0.6 + rnd(), 0), 1.4, 0.08 + rnd() * 0.08, GOLD, 0, -0.2); }
     }, () => {
-      this.anim(700, k => { this.foeFade = 1 - k; }, () => { if (this.foe === foe) this.setMonster(null); onDone(); });
+      this.anim(700, k => { if (this.foe === foe) this.foeFade = 1 - k; }, () => { if (this.foe === foe) this.setMonster(null); onDone(); });
     });
   }
 

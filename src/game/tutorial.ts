@@ -4,7 +4,7 @@ import type { Tone } from "../core/types";
 import { say as sayRaw, sfx, stopVoice, wait as waitRaw } from "./audio";
 import type { Game } from "./app";
 import { picSvg } from "./pics";
-import { DUR, EASE, enter, fadeStroke, fly, leave, play, setShown, shake } from "./motion";
+import { DUR, EASE, enter, fadeStroke, fly, leave, play, reducedMotion, setShown, shake } from "./motion";
 import { SLOT_FONT, SlotRow, type SlotLook } from "./slots";
 import { h, ICON, TONE_PATH } from "./ui";
 
@@ -181,6 +181,7 @@ export class Tutorial {
       const path = svg.querySelector("path")!;
       setShown(this.finger, true);
       let total = 0; const len = () => total || (total = path.getTotalLength());
+      if (reducedMotion()) { const [x, y] = TONE_PATH[tone].slice(1).split(/[\s,]+/).map(Number); this.placeFinger(GUIDE.x + x * GUIDE.k, GUIDE.y + y * GUIDE.k); this.root.insertBefore(svg, this.finger); enter(svg, 0, 0); return svg; } // 减少动态效果：手指停在起笔处，看虚线就知道往哪划
       const t0 = performance.now();
       const move = (now: number) => {
         if (!svg.isConnected || !this.alive) return;
@@ -197,6 +198,7 @@ export class Tutorial {
 
   /** 等孩子划一笔：划对返回 true；teach 时连错 3 次自动算过（返回 false） */
   private async swipe(tone: Tone, teach: boolean): Promise<boolean> {
+    if (!this.alive) return false; // 已经跳过：不再在旧画面上等孩子划
     const zone = h("div", "tonezone", `<div class="tip">${tone === 0 ? "轻轻点一下" : "用手指划出声调"}</div>`);
     const stroke = document.createElementNS(SVG_NS, "svg");
     stroke.setAttribute("class", "stroke"); stroke.setAttribute("viewBox", "0 0 1280 800");
