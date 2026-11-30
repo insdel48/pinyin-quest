@@ -3,21 +3,23 @@ import math
 
 import numpy as np
 
-from common import bone_parent, cord, sphere, surface
+from common import bone_parent, cord, mesh_object, sphere, surface
 from form import feather_row
 from kit import cast_union
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 from materials import guardian_palette
-from beasts.forms_ch2 import (HEX, SIDES, abraded_swatches, eyes, fitted_plate, fixture, legs_from, loft, move,
-                             rig_for, sculpt_castings, swatch, tail_lofts, torso)
+from beasts.relief_bake import Finish, bake_relief, emboss
+from beasts.forms_ch2 import (HEX, SIDES, abraded_swatches, eyes, fixture, legs_from, loft, move,
+                             rig_for, swatch, tail_lofts, torso)
 
 STUDIO_SIZE=2.56
 CAMERAS=[("concept",(.16,0,1.23),-.52,.36,3.80)]
 HAZE=(("Spine",(.014,.566,1.63),(.18,.63,1.78),(.43,.64,1.90),.069),
       ("Spine",(-.59,.39,1.73),(-.41,.48,1.87),(-.18,.43,1.96),.052))
 LEGS=legs_from(
-    ((-.65,.366,.79),(-.73,.702,.504),(-.66,.715,.166),(-.84,.782,.052)),
-    ((.64,.396,.755),(.94,.696,.498),(.91,.726,.168),(.76,.778,.052)),stagger=.13)
+    ((-.65,.396,.80),(-.73,.719,.503),(-.66,.751,.195),(-.84,.805,.052)),
+    ((.64,.427,.772),(.94,.717,.482),(.91,.762,.195),(.76,.803,.052)),stagger=.13)
 JOINTS=[(.73,0,.86),(-.55,0,.98),(-.86,0,1.05),(-1.12,0,1.39),
         (-1.16,0,1.28),(-1.43,0,1.22)]
 TAIL=[(.98,.036,.95),(1.59,.09,1.34),(1.71,.11,1.76),(1.49,.097,2.29)]
@@ -34,7 +36,6 @@ DETAILS=(
     swatch("Rim",(.58,.405,.216),.42,.72,"metal"),
     swatch("Inlay",(.433,.347,.236),.53,.41),
 )
-FINISH=("Shell stone","Recess","Rim","Inlay")
 SEAL=[
     [(-.62,-.48),(-.62,.37),(-.36,.37),(-.36,.60),(.38,.60),(.38,.36),(.62,.36),(.62,-.46),
      (.37,-.46),(.37,-.62),(-.38,-.62),(-.38,-.48),(-.62,-.48)],
@@ -154,16 +155,17 @@ def feathers(rig,a):
 
 
 def scales(x,y,z,nx,ny,nz):
-    v=z/.095
+    v=(z+.083*x+.024*np.sin(11*y))/.100
     row=np.floor(v)
-    u=(x+.42*np.abs(y))/.113+.5*np.mod(row,2)
+    u=(x+.46*np.abs(y))/.128+.5*np.mod(row,2)
     dx=abs(np.mod(u,1)-.5)
-    dy=abs(np.mod(v,1)-.5)
-    ridge=np.maximum(dx,dy+.46*dx)
-    leg=np.clip((.86-z)*4.8,0,1)
-    groove=np.clip((ridge-.455)*15,0,1)*leg
-    lip=np.clip((ridge-.38)*9,0,1)*(1-groove)*leg
-    return groove*.77,lip*.49-groove*.95
+    dy=np.mod(v,1)-.5
+    rim=np.maximum(dx,abs(dy)+.44*dx)
+    leg=np.clip((.93-z)*4.8,0,1)
+    groove=np.exp(-((rim-.50)/.069)**2)
+    lip=np.exp(-((rim-.39)/.077)**2)*np.clip(.70-dy,0,1)
+    dome=np.clip(1-1.78*rim,0,1)**2
+    return leg*(.014*lip+.006*dome-.014*groove),np.zeros_like(x)
 
 
 def shell_seams(x,y,z,nx,ny,nz):
@@ -183,7 +185,7 @@ def shell_seams(x,y,z,nx,ny,nz):
     inner=np.exp(-((metric-.390)/.045)**2)*zone
     flake=.5+.5*np.sin(23*x-17*y+5*np.sin(12*z+4*y))
     stratum=(.5+.5*np.sin(29*metric+1.4*flake))**13*zone
-    return np.clip(.91*groove+.32*stratum+.10*flake,0,1), .76*inner-.99*groove-.38*stratum
+    return .011*inner-.021*groove-.0035*stratum,np.zeros_like(x)
 
 
 def plates(rig,a,carapace):
@@ -192,9 +194,43 @@ def plates(rig,a,carapace):
         ((-.06,-.22,1.855),(.291,0,.042),(0,.275,.081)),
         ((.52,-.482,1.656),(.294,0,-.132),(0,.255,.161)),
     )
-    for i,(center,u,v) in enumerate(mounts,1):
-        fitted_plate(rig,a,i,"Spine",carapace,center,u,v,HEX,.059,SEAL,
-                     stand_off=.051,finish=FINISH,detail=.76,depth_scale=.72,fissure=True)
+    transform=carapace.matrix_world
+    mesh=carapace.data
+    tree=BVHTree.FromPolygons([transform@vertex.co for vertex in mesh.vertices],
+                             [tuple(face.vertices) for face in mesh.polygons])
+    for i,mount in enumerate(mounts,1):
+        center,u,v=map(Vector,mount)
+        normal=u.cross(v).normalized()
+
+        def point(x,y,h):
+            return center+u*x+v*y+normal*h
+
+        def seat(x,y):
+            origin=point(x,y,0)
+            hit,_,_,_=tree.ray_cast(origin+normal*.50,-normal,1.0)
+            return 0 if hit is None else (hit-origin).dot(normal)
+
+        # Keep the visible face planar and exactly six-sided. The skirt alone
+        # follows the curved carapace so the corners sit flush.
+        height=max(seat(0,0),*(seat(x,y) for x,y in HEX))+.058
+        bottom=[point(x*.965,y*.965,seat(x*.965,y*.965)-.014) for x,y in HEX]
+        lower=[point(x,y,height-.028) for x,y in HEX]
+        upper=[point(x*.925,y*.925,height) for x,y in HEX]
+        inner=[point(x*.792,y*.792,height-.010) for x,y in HEX]
+        pieces=[
+            surface("Six straight cast bronze side walls",[bottom,lower],a["Shell scroll"],cap=False),
+            surface("Sharp bronze bevel and inner chamfer",[lower,upper,inner],a["Rim"],cap=False),
+            mesh_object("Recessed flat black stone seal face",inner,[tuple(range(6))],a["Shell stone"]),
+        ]
+        for line in SEAL:
+            pieces.append(cord("Dark trench under seal-script relief",
+                [point(x*.89,y*.89,height-.003) for x,y in line],.023,a["Recess"],7))
+            pieces.append(cord("Angular raised seal-script strokes",
+                [point(x*.89,y*.89,height+.010) for x,y in line],.014,a["Inlay"],7))
+        crack=[(-.61,.21),(-.29,.13),(-.35,-.034),(-.02,-.19),(.15,-.13),(.34,-.25)]
+        pieces.append(cord("Purple fault across the bronze seal",
+                           [point(x,y,height+.013) for x,y in crack],.0038,a["glow"],5))
+        fixture(f"Armor{i}",rig,"Spine",pieces)
 
 
 def sculpt(rig):
@@ -207,7 +243,7 @@ def sculpt(rig):
           (.376,.684),(.312,.601),(.253,.496),(.093,.167)]),
         ([(-.74,0,.916),(-.94,0,1.09),(-1.05,0,1.30),(-1.126,0,1.453)],
          [(.181,.191),(.224,.229),(.191,.166),(.119,.128)]),
-        ((.232,.254,.164),(.231,.267,.159)),foot="Stone",foot_size=(.381,.386,.174),
+        ((.279,.290,.177),(.272,.300,.174)),foot="Stone",foot_size=(.426,.423,.194),
         resolution=.013,ankle_overlap=.15,tris=13200)
     carapace=shell(rig,a)
     face(rig,a)
@@ -217,11 +253,15 @@ def sculpt(rig):
         loft("Snake tail tip",[(1.49,.097,2.26),(1.51,.085,2.385),(1.65,.081,2.475),
              (1.84,.067,2.505)],[(.077,.071),(.069,.063),(.038,.032),(.002,.001)],a["Stone"]),
     ])
+    emboss(body,scales,amount=.44)
+    emboss(carapace,shell_seams,amount=.28)
     plates(rig,a,carapace)
-    under=((.276,.274,.244),(.154,.155,.143),.73,.08,.15)
-    black=((.202,.208,.214),(.088,.097,.103),.75,.09,.19)
-    return a,[body,carapace],lambda:sculpt_castings(a,"Xuanguai stone",
-        [(body,under,scales),(carapace,black,shell_seams)],tile=1024)
+    under=Finish((.244,.253,.235),(.098,.126,.107),(.367,.371,.316),
+                 (.38,.36,.29),.69,.20,.28)
+    black=Finish((.143,.156,.162),(.051,.073,.069),(.265,.286,.280),
+                 (.30,.32,.28),.73,.13,.18,groove_depth=.018)
+    return a,[body,carapace],lambda:bake_relief(a,"Xuanguai stone",
+        [(body,under,scales),(carapace,black,shell_seams)])
 
 
 def animate(rig):

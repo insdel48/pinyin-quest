@@ -1,5 +1,5 @@
 {
-  "sockets": {"Core": ["Chest", [-0.99, 0, 1.13]], "Mouth": ["Jaw", [-1.70, 0, 0.79]]},
+  "sockets": {"Core": ["Chest", [-0.99, 0, 1.13]], "Mouth": ["Jaw", [-1.70, 0, 0.696]]},
   "armor": ["Spine", "Spine", "Spine"],
   "feet": ["FrontPaw.L", "FrontPaw.R", "HindPaw.L", "HindPaw.R"],
   "lift": {"Attack": ["FrontPaw.L"], "Defeat": ["FrontPaw.L", "FrontPaw.R"]},

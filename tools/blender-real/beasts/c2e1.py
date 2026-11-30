@@ -7,8 +7,9 @@ from common import cord
 from form import fluted_ribbon
 from kit import SHOULDER, armor, profile
 from materials import guardian_palette
-from beasts.forms_ch2 import (CLOUDS, carved_lock, mineral_ribbons, KITE, SIDES, ears, feline_face, fixture, horn, legs_from,
-                             lock, move, rig_for, sculpt_castings, swatch, tail_lofts,
+from beasts.relief_bake import Finish, bake_relief
+from beasts.forms_ch2 import (CLOUDS, carved_lock, KITE, SIDES, ears, feline_face, fixture, horn, legs_from,
+                             lock, move, rig_for, swatch, tail_lofts,
                              torso, trace)
 
 STUDIO_SIZE=2.48
@@ -38,20 +39,22 @@ def skeleton(root):
 
 
 def jade_glyphs(x,y,z,nx,ny,nz):
-    paths=[]
-    for center_x,center_z,radius in ((.58,1.43,.155),(.82,1.18,.116),(.39,1.28,.095),
-                                    (-.69,.92,.121),(-.55,.63,.09)):
-        paths.append([(center_x+radius*(1-t*.88)*math.cos(t*7.6),
-                       center_z+radius*(1-t*.88)*math.sin(t*7.6))
-                      for t in (i/24 for i in range(25))])
-    mark=trace(x,z,paths,.013)*np.clip((abs(ny)-.17)*3,0,1)
-    band,lip=mineral_ribbons(x,y,z)
-    return np.maximum(.69*mark,.135*band), .19*lip-.27*band-.76*mark
+    clouds=[]
+    for cx,cz,radius,turn in ((.57,1.45,.151,1),(.80,1.19,.116,-1),(.37,1.30,.094,1),
+                              (-.66,.93,.117,-1),(-.65,.60,.088,1)):
+        start=[(cx-radius*1.36,cz-radius*.34),(cx-radius*1.12,cz+radius*.16)]
+        scroll=[(cx+radius*(1-t*.87)*math.cos(math.pi+turn*t*7.4),
+                 cz+radius*(1-t*.87)*math.sin(math.pi+turn*t*7.4))
+                for t in (i/27 for i in range(28))]
+        clouds.append(start+scroll)
+    side=np.clip((abs(ny)-.11)*3.4,0,1)
+    crest=trace(x,z,clouds,.010,.015)*side
+    shoulder=trace(x,z,clouds,.023,.011)*side
+    return .0095*crest-.0038*np.maximum(0,shoulder-crest),.54*crest
 
 
 def jade_face(x,y,z,nx,ny,nz):
-    band,lip=mineral_ribbons(x,y,z)
-    return .095*band,.20*lip-.20*band
+    return np.zeros_like(x),np.zeros_like(x)
 
 
 def head_details(rig,a):
@@ -162,9 +165,10 @@ def sculpt(rig):
     carved_hair(rig,a)
     tail_lofts(rig,a,TAIL,[(.083,.093),(.069,.076),(.059,.069),(.026,.031)])
     plates(rig,a)
-    jade=((.817,.825,.743),(.457,.626,.469),.43,.025,.085)
-    return a,[body,head],lambda:sculpt_castings(a,"Baize jade",
-        [(body,jade,jade_glyphs),(head,jade,jade_face)],tile=1024)
+    jade=Finish((.845,.851,.786),(.614,.711,.621),(.923,.936,.855),
+                (.561,.741,.592),.44,.045,.08,groove_depth=.009,edge_height=.013)
+    return a,[body,head],lambda:bake_relief(a,"Baize ivory jade",
+        [(body,jade,jade_glyphs),(head,jade,jade_face)])
 
 
 def animate(rig):
