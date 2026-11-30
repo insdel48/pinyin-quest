@@ -11,6 +11,7 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { sfx } from "./audio";
 import { castShadows, setupLights, setupRenderer } from "./look";
+import { DUR, EASE, reducedMotion } from "./motion";
 import type { MonsterKind, OutfitId, SceneId } from "../core/types";
 
 export const STAGE_W = 1280, STAGE_H = 800;
@@ -22,7 +23,6 @@ const GOLD = 0xffc15a, MIST = 0x9a5cff;
 const SHOW_X = 1.9; // 图鉴里神兽站的位置（左边是名单）
 
 type Power = "light" | "heavy" | "finisher";
-const reduce = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 let seed = 11;
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -117,7 +117,7 @@ function glyphTexture(ch: string) {
 }
 
 interface Particle { s: THREE.Sprite; v: THREE.Vector3; life: number; max: number; size: number; grav: number; drag: number }
-interface Shard { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number }
+interface Shard { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; own?: THREE.BufferGeometry }
 interface Foe { actor: Actor; root: THREE.Group; armor: THREE.Object3D[]; glow: THREE.MeshStandardMaterial[]; mats: THREE.MeshStandardMaterial[]; core: THREE.Object3D | null; top: number; hitY: number }
 
 export class World {
@@ -126,6 +126,7 @@ export class World {
   private camera = new THREE.PerspectiveCamera(30, STAGE_W / STAGE_H, 0.1, 400);
   private composer: EffectComposer;
   private bg: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private bgNext: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; // 换章节时新远景盖在旧的上面淡入
   sceneId: SceneId = "c1";
   // 怪物
   private foe: Foe | null = null;
@@ -180,6 +181,8 @@ export class World {
     canvas.after(this.fxLayer, this.flashEl);
 
     this.bg = this.makeBackdrop();
+    this.bgNext = this.makeBackdrop();
+    this.bgNext.material.transparent = true; this.bgNext.material.opacity = 0; this.bgNext.renderOrder = -0.5; this.bgNext.visible = false;
     // 地面不画出来，只接影子：远景图里本来就有地面
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 20), new THREE.ShadowMaterial({ opacity: 0.42 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.scene.add(ground);
@@ -221,11 +224,26 @@ export class World {
   setScene(id: SceneId) {
     if (!SCENE_IDS.includes(id)) id = "c1";
     this.sceneId = id;
-    const show = (t: THREE.Texture) => { if (this.sceneId === id) { this.bg.material.map = t; this.bg.material.needsUpdate = true; } };
+    const show = (t: THREE.Texture) => { if (this.sceneId === id) this.crossfadeBg(t); };
     const t = bgTex.get(id);
     if (t) show(t);
     else texLoader.load(`${BASE}bg/${id}.jpg`, tex => { tex.colorSpace = THREE.SRGBColorSpace; bgTex.set(id, tex); show(tex); });
     for (let i = 1; i <= 4; i++) void loadModel(`foes/${id}e${i}`).catch(() => {}); // 这一章的神兽先下载好
+  }
+
+  /** 远景换图：第一次直接放上，之后新图在上层淡入盖住旧图；淡到一半又换，就从当前这张接着换 */
+  private bgFade = 0;
+  private crossfadeBg(t: THREE.Texture) {
+    const a = this.bg.material, b = this.bgNext.material;
+    if (this.bgNext.visible && b.map) { a.map = b.map; a.needsUpdate = true; }
+    if (!a.map || reducedMotion()) { a.map = t; a.needsUpdate = true; this.bgNext.visible = false; return; }
+    if (a.map === t) { this.bgNext.visible = false; return; }
+    b.map = t; b.needsUpdate = true; b.opacity = 0; this.bgNext.visible = true;
+    const me = ++this.bgFade;
+    this.anim(DUR.page, k => { if (me === this.bgFade) b.opacity = k * k * (3 - 2 * k); }, () => {
+      if (me !== this.bgFade) return;
+      a.map = t; a.needsUpdate = true; this.bgNext.visible = false; b.opacity = 0;
+    });
   }
 
   setOutfit(id: OutfitId) {
@@ -240,18 +258,36 @@ export class World {
   /** 图鉴里展示一只净化过的神兽；null = 回到战斗场景 */
   showcase(model: string | null) {
     this.show = !!model;
-    this.hero.visible = !model;
+    this.heroShown(!model);
     this.loadFoe(model);
   }
 
-  /** 换神兽（模型编号，如 c1e2）；null = 没有。神兽从右边走进来、仰头怒吼 */
+  /** 换神兽（模型编号，如 c1e2）；null = 没有。神兽从右边走进来、仰头怒吼；换下去的那只原地淡出 */
   setMonster(model: string | null) {
-    this.show = false; this.hero.visible = true;
+    this.show = false; this.heroShown(true);
     this.loadFoe(model);
+  }
+
+  /** 图鉴里小乐退场：他站的位置被左边的名单挡住，直接藏起来，不为看不见的东西付渲染代价 */
+  private heroShown(v: boolean) { this.hero.visible = v; }
+
+  /** 神兽材质一直按透明材质画（切换透明会让显卡重新编译着色器、卡一下），淡入淡出只改透明度；深度一直写，不会半途闪一下轮廓 */
+  private fadeFoe(f: Foe, o: number) { for (const m of f.mats) m.opacity = o; }
+  private exiting: Foe[] = [];
+  private dropFoe(f: Foe) {
+    this.scene.remove(f.root);
+    this.exiting = this.exiting.filter(x => x !== f);
+    f.mats.forEach(m => m.dispose());
   }
 
   private loadFoe(model: string | null) {
-    if (this.foe) this.scene.remove(this.foe.root);
+    const old = this.foe;
+    if (old) {
+      // 旧神兽从当前透明度淡出再移走（已经被净化隐去的直接移走）
+      const from = this.foeFade;
+      if (from <= 0.01) this.dropFoe(old);
+      else { this.exiting.push(old); this.anim(DUR.base, k => this.fadeFoe(old, from * (1 - k)), () => this.dropFoe(old)); }
+    }
     this.foe = null; this.foeWant = model; this.broken = 0;
     this.foeKnock = 0; this.foeFade = 1; this.foeGlow = 1;
     if (!model) return;
@@ -274,11 +310,13 @@ export class World {
       if (this.show) {
         this.foeGlow = 0; this.foeX = this.foeXTarget = SHOW_X;
         foe.glow.forEach(m => m.emissive.set(GOLD));
+        this.foeFade = 0; this.anim(DUR.base, k => { if (this.foe === foe) this.foeFade = k; });
         return;
       }
       this.foeXTarget = FOE_X; this.foeX = FOE_X + 5;
       sfx("step");
-      this.anim(900, k => { this.foeX = FOE_X + 5 * (1 - k) ** 2; }, () => {
+      if (reducedMotion()) { this.foeX = FOE_X; this.foeFade = 0; }
+      this.anim(900, k => { if (reducedMotion()) { if (this.foe === foe) this.foeFade = k; } else this.foeX = FOE_X + 5 * (1 - k) ** 2; }, () => {
         if (this.foe !== foe) return;
         foe.actor.play("Roar"); this.shake(0.06, 0.5); this.mist(this.foeCore(), 26, 1.6);
       });
@@ -301,9 +339,10 @@ export class World {
     this.scene.attach(plate); // 从骨骼上取下来，保留当前位置
     this.shards.push({ m: plate, v: V(1.8 + rnd() * 2.2, 3 + rnd() * 2.5, 1 + rnd() * 1.5), w: V(rnd() * 8 - 4, rnd() * 8 - 4, rnd() * 8 - 4), life: 2.2 });
     for (let i = 0; i < 6; i++) {
-      const s = new THREE.Mesh(new THREE.TetrahedronGeometry(0.05 + rnd() * 0.07), this.shardMat);
+      const geo = new THREE.TetrahedronGeometry(0.05 + rnd() * 0.07);
+      const s = new THREE.Mesh(geo, this.shardMat);
       s.position.copy(at); s.castShadow = true; this.scene.add(s);
-      this.shards.push({ m: s, v: V(rnd() * 5 - 1, 2 + rnd() * 4, rnd() * 3 - 1), w: V(rnd() * 14, rnd() * 14, rnd() * 14), life: 1.6 + rnd() });
+      this.shards.push({ m: s, v: V(rnd() * 5 - 1, 2 + rnd() * 4, rnd() * 3 - 1), w: V(rnd() * 14, rnd() * 14, rnd() * 14), life: 1.6 + rnd(), own: geo });
     }
     this.sparks(at, 22, 1.2);
     sfx("seal");
@@ -454,7 +493,7 @@ export class World {
       } else {
         this.floatText(hx + 80, hy - 40, "挡住！"); this.shockwave(V(HERO_X + 0.6, 1, HERO_Z), 1.2); this.shake(0.08, 0.2);
       }
-      this.anim(520, k => { this.foeX = HERO_X + 2.4 + (from - HERO_X - 2.6) * (1 - (1 - k) ** 3); });
+      this.anim(520, k => { this.foeX = HERO_X + 2.4 + (from - HERO_X - 2.4) * (1 - (1 - k) ** 3); });
     });
   }
 
@@ -483,7 +522,7 @@ export class World {
     this.parts.push({ s, v, life, max: life, size, grav, drag });
   }
   private sparks(at: THREE.Vector3, n: number, power: number, color = GOLD) {
-    if (reduce) n = Math.ceil(n / 3);
+    if (reducedMotion()) n = Math.ceil(n / 3);
     for (let i = 0; i < n; i++) this.emit(at, V((rnd() * 2 - 0.6) * 4 * power, (rnd() * 1.6 - 0.3) * 3.5 * power, (rnd() * 2 - 1) * 2.5 * power), 0.4 + rnd() * 0.5, 0.05 + rnd() * 0.07, color);
   }
   /** 紫黑色的雾（神兽身上冒出来、被打散） */
@@ -500,13 +539,15 @@ export class World {
   }
   private glowPulse(to: number) { this.anim(500, k => { this.charge = Math.max(this.charge, to * Math.sin(k * Math.PI)); }); }
 
-  private shake(amp: number, sec: number) { if (reduce) return; this.shakeAmp = Math.max(this.shakeAmp, amp); this.shakeLeft = Math.max(this.shakeLeft, sec); }
-  private punchZoom(z: number) { if (!reduce) this.zoom = Math.max(this.zoom, z); }
-  private hitStop(ms: number) { if (!reduce) this.stopUntil = Math.max(this.stopUntil, performance.now() + ms); }
-  private slow(ms: number, scale: number) { if (!reduce) { this.slowUntil = performance.now() + ms; this.slowScale = scale; } }
+  private shake(amp: number, sec: number) { if (reducedMotion()) return; this.shakeAmp = Math.max(this.shakeAmp, amp); this.shakeLeft = Math.max(this.shakeLeft, sec); }
+  private punchZoom(z: number) { if (!reducedMotion()) this.zoom = Math.max(this.zoom, z); }
+  private hitStop(ms: number) { if (!reducedMotion()) this.stopUntil = Math.max(this.stopUntil, performance.now() + ms); }
+  private slow(ms: number, scale: number) { if (!reducedMotion()) { this.slowUntil = performance.now() + ms; this.slowScale = scale; } }
+  /** 闪屏：减少动态效果时只轻轻亮一下 */
   private flash(alpha: number, color = "#ffffff") {
-    this.flashEl.style.transition = "none"; this.flashEl.style.background = color; this.flashEl.style.opacity = String(alpha);
-    void this.flashEl.offsetWidth; this.flashEl.style.transition = "opacity .4s ease-out"; this.flashEl.style.opacity = "0";
+    this.flashEl.style.background = color;
+    this.flashEl.getAnimations().forEach(a => a.cancel());
+    this.flashEl.animate([{ opacity: reducedMotion() ? alpha * 0.3 : alpha }, { opacity: 0 }], { duration: DUR.page, easing: EASE.out });
   }
   private floatText(x: number, y: number, text: string) {
     const el = document.createElement("div");
@@ -532,6 +573,7 @@ export class World {
     const t = this.gt;
 
     // 镜头：慢慢呼吸 + 震屏 + 推近
+    const reduce = reducedMotion();
     const sway = reduce ? 0 : Math.sin(t * 0.17);
     let sx = 0, sy = 0;
     if (this.shakeLeft > 0) { this.shakeLeft -= dt; const a = this.shakeAmp * Math.min(1, this.shakeLeft * 4); sx = (rnd() - 0.5) * 2 * a; sy = (rnd() - 0.5) * 2 * a * 0.7; if (this.shakeLeft <= 0) this.shakeAmp = 0; }
@@ -550,9 +592,10 @@ export class World {
     this.bracerGlow.forEach(m => { m.emissiveIntensity = glow; });
     this.bracerLight.position.copy(this.muzzle()); this.bracerLight.intensity = this.charge * 14;
     if (this.heroFlash > 0) {
+      // 受击红光平滑褪去，不是一闪一灭
       this.heroFlash = Math.max(0, this.heroFlash - dt * 2.5);
-      const on = this.heroFlash > 0.4;
-      this.heroMats.forEach(m => { if (!m.name.startsWith("glow")) m.emissive?.setHex(on ? 0x5a120c : 0x000000); });
+      const f = this.heroFlash * this.heroFlash;
+      this.heroMats.forEach(m => { if (!m.name.startsWith("glow")) m.emissive?.setRGB(0.35 * f, 0.07 * f, 0.05 * f); });
     }
 
     const foe = this.foe;
@@ -564,9 +607,10 @@ export class World {
       if (this.show) foe.root.rotation.y += gdt * 0.35;
       const hk = this.hitT >= 0 ? Math.max(0, 1 - (t - this.hitT) / 0.35) : 0;
       foe.glow.forEach(m => { m.emissiveIntensity = this.show ? 1.2 : (1.4 + (reduce ? 0 : Math.sin(t * 3) * 0.4)) * this.foeGlow + hk * 2 * this.hitPower; });
-      if (this.foeFade < 1) foe.mats.forEach(m => { m.opacity = this.foeFade; m.depthWrite = this.foeFade > 0.5; });
+      if (this.foeFade < 1 || foe.mats[0]?.opacity < 1) this.fadeFoe(foe, this.foeFade);
       if (!reduce && this.foeGlow > 0.5 && rnd() < gdt * 6) this.mist(this.foeCore().add(V(0, 0.3, 0)), 1, 1.6); // 身上一直冒着黑雾
     }
+    for (const f of this.exiting) f.actor.mixer.update(gdt);
     this.hitLight.intensity *= Math.pow(0.002, gdt);
 
     for (let i = this.parts.length - 1; i >= 0; i--) {
@@ -582,7 +626,7 @@ export class World {
     for (let i = this.shards.length - 1; i >= 0; i--) {
       const d = this.shards[i];
       d.life -= gdt;
-      if (d.life <= 0) { this.scene.remove(d.m); this.shards.splice(i, 1); continue; }
+      if (d.life <= 0) { this.scene.remove(d.m); d.own?.dispose(); this.shards.splice(i, 1); continue; }
       d.v.y -= 9.8 * gdt; d.m.position.addScaledVector(d.v, gdt);
       d.m.rotation.x += d.w.x * gdt; d.m.rotation.y += d.w.y * gdt; d.m.rotation.z += d.w.z * gdt;
       if (d.m.position.y < 0.04) { d.m.position.y = 0.04; d.v.multiplyScalar(0.45); d.v.y = Math.abs(d.v.y) * 0.4; d.w.multiplyScalar(0.6); }
@@ -593,6 +637,6 @@ export class World {
 
   clearDrops() {
     this.parts.forEach(p => { this.scene.remove(p.s); p.s.material.dispose(); }); this.parts = [];
-    this.shards.forEach(d => this.scene.remove(d.m)); this.shards = [];
+    this.shards.forEach(d => { this.scene.remove(d.m); d.own?.dispose(); }); this.shards = [];
   }
 }

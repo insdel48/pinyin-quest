@@ -4,6 +4,8 @@ import type { Tone } from "../core/types";
 import { say, sfx, stopVoice, wait } from "./audio";
 import type { Game } from "./app";
 import { picSvg } from "./pics";
+import { DUR, EASE, enter, fly, leave, play, setShown, shake } from "./motion";
+import { SLOT_FONT, SlotRow, type SlotLook } from "./slots";
 import { h, ICON, TONE_PATH } from "./ui";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -24,6 +26,7 @@ export class Tutorial {
   private stripInner = h("div", "inner");
   private bubble = h("button", "bubble");
   private slotsEl = h("div", "slots");
+  private row = new SlotRow(this.slotsEl);
   private hand = h("div", "hand");
   private finger = h("div", "tfinger", ICON.finger);
   private skip = h("button", "btn small skip", "跳过");
@@ -36,10 +39,14 @@ export class Tutorial {
     this.finger.hidden = true;
     this.root.append(this.steps, this.strip, this.slotsEl, this.hand, this.bubble, this.finger, this.skip);
     this.skip.addEventListener("click", () => {
-      if (!this.skip.classList.contains("sure")) { this.skip.classList.add("sure"); this.skip.textContent = "再点一次跳过"; return; }
+      if (!this.skip.classList.contains("sure")) {
+        this.skip.classList.add("sure"); this.skip.textContent = "再点一次跳过"; play(this.skip, [{ transform: "scale(1.08)" }, { transform: "none" }], DUR.base, EASE.pop);
+        setTimeout(() => { if (this.alive) { this.skip.classList.remove("sure"); this.skip.textContent = "跳过"; } }, 4000); // 几秒不点第二下就恢复原样
+        return;
+      }
       this.end();
     });
-    g.screen.replaceChildren(this.root);
+    g.present("tutorial", this.root);
     void this.run();
   }
 
@@ -63,7 +70,7 @@ export class Tutorial {
     this.step(0);
     w.cheer();
     await say("v:t-hello");
-    this.bubble.hidden = false;
+    setShown(this.bubble, false); setShown(this.bubble, true, 10);
     this.point(900, 250);
     await this.waitFor(this.bubble, "click", async () => { await say("v:t-listen"); });
     if (!this.alive) return;
@@ -73,8 +80,9 @@ export class Tutorial {
     // 2. 拼：跟着手指放卡片
     this.step(1);
     const parts = ["m", "ao"], filled: string[] = [];
-    this.renderSlots(parts.map(() => ""), {});
+    this.row.build(parts);
     this.hand.innerHTML = ["b", "m", "n", "ou", "ao"].map(t => `<div class="card" data-k="${t}">${t}</div>`).join("");
+    [...this.hand.children].forEach((c, i) => enter(c, 30 * i, 18));
     void say("v:t-spell");
     while (this.alive && filled.length < parts.length) {
       const want = parts[filled.length];
@@ -83,44 +91,49 @@ export class Tutorial {
       this.point(r.x + r.w / 2, r.y + 30);
       const tapped = await this.waitCard();
       if (!this.alive) return;
-      if (tapped.dataset.k !== want) { sfx("nope"); tapped.classList.remove("shake"); void tapped.offsetWidth; tapped.classList.add("shake"); void say("p:" + tapped.dataset.k); continue; }
+      if (tapped.dataset.k !== want) { sfx("nope"); shake(tapped); void say("p:" + tapped.dataset.k); continue; }
       sfx("snap"); tapped.classList.add("used"); filled.push(want);
-      this.renderSlots(parts.map((_, i) => filled[i] ?? ""), {});
+      const i = filled.length - 1, r2 = this.stageRect(tapped);
+      void fly(this.root, want, { x: r2.x + r2.w / 2, y: r2.y + r2.h / 2 }, this.row.center(i, p => this.g.toStage(p)), 46, SLOT_FONT);
+      this.row.set(i, want, "", "", true);
       await say("p:" + want);
     }
     this.hideFinger();
-    this.renderSlots(parts, { 0: "ok", 1: "ok" });
+    this.row.looks("ok");
     sfx("chime"); await wait(500);
 
     // 3. 声调：四个声调各示范一遍，再自己划；最后学轻声
     this.step(2);
-    this.hand.replaceChildren();
-    this.bubble.hidden = true; // 练声调时先收起猫的气泡，免得和例字搞混
+    [...this.hand.children].forEach(c => void leave(c as HTMLElement));
+    setShown(this.bubble, false); // 练声调时先收起猫的气泡，免得和例字搞混
     await say("v:t-tones");
     for (const t of TONES) {
       if (!this.alive) return;
       this.stripInner.innerHTML = `<div class="ch cur"><span class="p hide"></span><span class="h">${t.han}</span></div>`;
-      this.renderSlots([t.base], {});
+      enter(this.stripInner, 0, 8);
+      this.slots([t.base]);
       await this.learnTone(t.tone, "v:t-tone" + t.tone, "s:" + t.written, t.written);
     }
     // 轻声：妈妈的第二个“妈”
     if (!this.alive) return;
     this.stripInner.innerHTML = `<div class="ch done"><span class="p">mā</span><span class="h">妈</span></div><div class="ch cur"><span class="p hide"></span><span class="h">妈</span></div>`;
-    this.renderSlots(["ma"], {});
+    enter(this.stripInner, 0, 8);
+    this.slots(["ma"]);
     await this.learnTone(0, "v:t-neutral", "i:w-妈妈", "ma");
 
     // 4. 出招：回到“猫”，自己划出一声打碎神兽的护甲
     if (!this.alive) return;
     this.step(3);
-    this.bubble.hidden = false;
+    setShown(this.bubble, true, 10);
     this.stripInner.innerHTML = `<div class="ch cur"><span class="p hide"></span><span class="h">猫</span></div>`;
-    this.renderSlots(parts, { 0: "ok", 1: "ok" });
+    enter(this.stripInner, 0, 8);
+    this.slots(parts, "ok");
     await say("v:t-back");
     await say("s:māo");
     const ok = await this.swipe(1, false);
     if (!this.alive) return;
     void ok;
-    this.renderSlots(["m", "āo"], { 0: "ok", 1: "toned" });
+    this.row.set(1, "āo", "toned");
     await new Promise<void>(res => w.attack(true, () => { sfx("seal"); res(); }, "finisher", "māo", "猫"));
     const p = this.stripInner.querySelector(".p"); if (p) { p.classList.remove("hide"); p.textContent = "māo"; p.classList.add("reveal"); }
     await say("s:māo");
@@ -139,9 +152,9 @@ export class Tutorial {
     if (!this.alive) return;
     await say("v:t-try");
     const ok = await this.swipe(tone, true);
-    demo.remove();
+    void leave(demo);
     if (!this.alive) return;
-    this.renderSlots([written], { 0: "toned" });
+    this.row.set(0, written, "toned");
     const p = this.stripInner.querySelector(".ch.cur .p"); if (p) { p.classList.remove("hide"); p.textContent = written; p.classList.add("reveal"); }
     sfx("chime");
     await say(sound);
@@ -159,8 +172,8 @@ export class Tutorial {
     } else {
       svg.innerHTML = `<path d="${TONE_PATH[tone]}"/>`;
       const path = svg.querySelector("path")!;
-      this.finger.hidden = false;
-      const len = () => path.getTotalLength();
+      setShown(this.finger, true);
+      let total = 0; const len = () => total || (total = path.getTotalLength());
       const t0 = performance.now();
       const move = (now: number) => {
         if (!svg.isConnected || !this.alive) return;
@@ -171,6 +184,7 @@ export class Tutorial {
       requestAnimationFrame(move);
     }
     this.root.insertBefore(svg, this.finger);
+    enter(svg, 0, 0);
     return svg;
   }
 
@@ -181,11 +195,12 @@ export class Tutorial {
     stroke.setAttribute("class", "stroke"); stroke.setAttribute("viewBox", "0 0 1280 800");
     const path = document.createElementNS(SVG_NS, "path"); stroke.append(path);
     this.root.insertBefore(zone, this.bubble); this.root.insertBefore(stroke, this.bubble);
+    enter(zone, 0, 0);
     let fails = 0;
     const result = await new Promise<boolean>(resolve => {
       this.waiter = () => resolve(false);
       let pts: { x: number; y: number; t: number }[] = [];
-      zone.addEventListener("pointerdown", e => { try { zone.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ } pts = [{ ...this.g.toStage(e), t: e.timeStamp }]; path.setAttribute("d", ""); this.hideFinger(); });
+      zone.addEventListener("pointerdown", e => { try { zone.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ } pts = [{ ...this.g.toStage(e), t: e.timeStamp }]; path.getAnimations().forEach(a => a.cancel()); path.setAttribute("d", ""); this.hideFinger(); });
       zone.addEventListener("pointermove", e => { if (!pts.length) return; pts.push({ ...this.g.toStage(e), t: e.timeStamp }); path.setAttribute("d", "M" + pts.map(p => `${p.x.toFixed(0)} ${p.y.toFixed(0)}`).join(" L")); });
       zone.addEventListener("pointerup", e => {
         if (!pts.length) return;
@@ -193,29 +208,22 @@ export class Tutorial {
         const got = classifyTone(pts); pts = [];
         if (got === tone) { sfx("swish"); resolve(true); return; }
         sfx("nope"); fails++;
-        setTimeout(() => path.setAttribute("d", ""), 400);
-        zone.classList.remove("again"); void zone.offsetWidth; zone.classList.add("again");
+        path.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DUR.quick, delay: 250, easing: EASE.in, fill: "forwards" }).finished.then(a => { path.setAttribute("d", ""); a.cancel(); }, () => {});
+        shake(zone);
         if (teach && fails >= 3) { resolve(false); return; }
         void say(tone === 0 ? "v:t-neutral" : "v:t-tone" + tone);
       });
     });
     this.waiter = null;
-    zone.remove(); stroke.remove();
+    void leave(zone); void leave(stroke);
     return result;
   }
 
   // ---------- 小工具 ----------
-  private renderSlots(texts: string[], state: Record<number, string>) {
-    this.slotsEl.replaceChildren();
-    texts.forEach((t, i) => {
-      if (i) this.slotsEl.append(h("span", "plus", "+"));
-      const w = 72 + 30 * Math.max(1, t.length);
-      const st = state[i] ?? "";
-      const el = h("div", "slot" + (st === "toned" ? " ok" : st ? " " + st : ""));
-      const lines = [26, 56, 86, 116].map(y => `<line class="ln" x1="10" x2="${w - 10}" y1="${y}" y2="${y}"/>`).join("");
-      el.innerHTML = `<svg width="${w}" height="132" viewBox="0 0 ${w} 132"><rect class="bgr" x="1" y="1" width="${w - 2}" height="130" rx="6"/>${lines}${t ? `<text class="${st === "toned" ? "toned placed" : "placed"}" x="${w / 2}" y="86">${t}</text>` : ""}</svg>`;
-      this.slotsEl.append(el);
-    });
+  /** 换一个例字：新的一排格子，字母直接写好 */
+  private slots(texts: string[], look: SlotLook = "") {
+    this.row.build(texts);
+    texts.forEach((t, i) => this.row.set(i, t, look));
   }
 
   private stageRect(el: HTMLElement) {
@@ -224,9 +232,15 @@ export class Tutorial {
     return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y };
   }
 
-  private point(x: number, y: number) { this.finger.hidden = false; this.finger.classList.add("pulse"); this.placeFinger(x, y); }
+  /** 手指指向下一个要点的地方：已经露着就滑过去，藏着就在那里淡入 */
+  private point(x: number, y: number) {
+    const shown = !this.finger.hidden, from = this.finger.style.transform;
+    this.finger.classList.add("pulse"); this.placeFinger(x, y);
+    if (shown && from && from !== this.finger.style.transform) play(this.finger, [{ transform: from }, { transform: this.finger.style.transform }], DUR.page, EASE.move);
+    setShown(this.finger, true, 12);
+  }
   private placeFinger(x: number, y: number) { this.finger.style.transform = `translate(${x - 18}px, ${y - 6}px)`; }
-  private hideFinger() { this.finger.hidden = true; this.finger.classList.remove("pulse"); }
+  private hideFinger() { setShown(this.finger, false); this.finger.classList.remove("pulse"); }
 
   /** 等某个元素被点；每过 6 秒提醒一次 */
   private waitFor(el: HTMLElement, ev: string, remind: () => Promise<void>) {
