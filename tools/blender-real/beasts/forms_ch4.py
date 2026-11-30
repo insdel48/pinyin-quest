@@ -331,7 +331,8 @@ def side_plate(rig,a,index,bone,x,y,z,sign,width,height,finish,*,pattern=THUNDER
                  outline,bulge,pattern,finish=finish,detail=.82,depth_scale=.97)
 
 
-def animate_guardian(rig, legs, tails, *, gait="pounce", wings=False, drop=.54, rise_limit=.025):
+def animate_guardian(rig, legs, tails, *, gait="pounce", wings=False, drop=.54, rise_limit=.025,
+                     wing_amplitude=1):
     def pose(offset=(0,0,0), chest=0, neck=0, head=0, jaw=0, tail=0, wing=0,
              feet=None, phase=0):
         pitch = (0,1,0)
@@ -345,6 +346,7 @@ def animate_guardian(rig, legs, tails, *, gait="pounce", wings=False, drop=.54, 
                 bones[f"Tail.{i+1:02d}.{joint+1}"] = rotation(
                     (0,0,1) if joint%2==0 else pitch,angle*(.65+.15*joint))
         if wings:
+            wing *= wing_amplitude
             for sign, side in SIDES:
                 bones[f"Wing.{side}.1"] = rotation((1,0,.19),sign*wing)
                 bones[f"Wing.{side}.2"] = rotation((1,0,.19),-sign*wing*.52)
