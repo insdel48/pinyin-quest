@@ -10,6 +10,7 @@ import type { HintId, Item, MapNode, OutfitId, Profile, SceneId, Syllable } from
 import { hasVoice, say, sfx, unlockAudio, wait } from "./audio";
 import { Battle, sentenceQuestion } from "./battle";
 import { Tutorial } from "./tutorial";
+import { bump, DUR, EASE, enter, installMotionVars, leave, play, pop, setShown, shake, tick } from "./motion";
 import { picSvg } from "./pics";
 import { BOON_INFO, h, HINT_INFO, ICON, NODE_INFO, ruby } from "./ui";
 import { SCENE_IDS, STAGE_H, STAGE_W, World } from "./world3d";
@@ -37,40 +38,63 @@ class Hud {
   private right = h("div", "hud-right");
   private streak = h("div", "streak");
   private items = h("div", "items");
-  private onHint: ((id: HintId) => boolean) | null = null;
+  /** 用道具：用上了返回 true，用不了返回原因（空字符串 = 只介绍道具） */
+  private onHint: ((id: HintId) => true | string) | null = null;
+  /** 上一次显示的数值：只给变了的那一格做动画（丢心、回心、星星滚动、新道具） */
+  private prev: { hearts: number; max: number; stars: number; boons: number; streak: number; need: number; hints: (HintId | undefined)[] } | null = null;
   constructor(private g: Game) {
     const left = h("div", "hud-left"); left.append(this.hearts, this.stars, this.boons);
     this.right.append(this.streak, this.items);
     this.root.append(left, this.route, this.right);
+    this.root.hidden = true;
   }
+  /** 顶部状态栏从上方淡入、往上淡出；藏起来以后下次出现不再补播变化 */
+  show(v: boolean) { setShown(this.root, v, -10); if (!v) this.prev = null; }
   /** 战斗里才能用道具；其他画面道具按钮变暗 */
-  setHint(fn: ((id: HintId) => boolean) | null) { this.onHint = fn; this.items.classList.toggle("off", !fn); }
-  update(heartLost = false, newHint: HintId | null = null) {
-    const r = this.g.run;
+  setHint(fn: ((id: HintId) => true | string) | null) { this.onHint = fn; this.items.classList.toggle("off", !fn); }
+  update() {
+    const r = this.g.run, p = this.prev;
+    // 心：数量没变就只换状态；丢的那颗缩一下、整排晃一下，回来的那颗弹出来
+    if (!p || p.max !== r.maxHearts) this.hearts.innerHTML = Array.from({ length: r.maxHearts }, () => `<i>${ICON.heart}</i>`).join("");
+    [...this.hearts.children].forEach((el, i) => {
+      el.classList.toggle("off", i >= r.hearts);
+      if (p && p.max === r.maxHearts && i >= r.hearts && i < p.hearts) { play(el, [{ transform: "scale(1.35)" }, { transform: "none" }], DUR.base, EASE.pop); shake(this.hearts); }
+      if (p && p.max === r.maxHearts && i < r.hearts && i >= p.hearts) pop(el, .4);
+    });
     this.hearts.setAttribute("aria-label", `还剩 ${r.hearts} 颗心`);
-    this.hearts.innerHTML = Array.from({ length: r.maxHearts }, (_, i) => `<i class="${i < r.hearts ? "" : "off"}${heartLost && i === r.hearts ? " lost" : ""}">${ICON.heart}</i>`).join("");
-    this.stars.innerHTML = `${ICON.star}<span>${r.stars}</span>`;
+    if (!p) this.stars.innerHTML = `${ICON.star}<span>${r.stars}</span>`;
+    else if (p.stars !== r.stars) tick(this.stars.querySelector("span")!, r.stars);
     this.boons.innerHTML = r.boons.map(b => `<i title="${BOON_INFO[b].name}" class="${b === "shield" && r.shieldUsed ? "used" : ""}">${BOON_INFO[b].icon}</i>`).join("");
+    if (p && r.boons.length > p.boons) pop(this.boons.lastElementChild!);
     this.route.innerHTML = Array.from({ length: 8 }, (_, i) => `${i ? '<i class="l"></i>' : ""}<i class="n${i + 1 < r.layer ? " done" : i + 1 === r.layer ? " now" : i === 7 ? " boss" : ""}"></i>`).join("");
     this.route.setAttribute("aria-label", `第 ${Math.max(1, r.layer)} 站，共 8 站`);
     this.route.hidden = this.g.inStory; // 冒险故事里没有路线图
     const need = r.boons.includes("wick") ? 2 : 3;
-    this.streak.innerHTML = Array.from({ length: need }, (_, i) => `<i class="${i < r.streak ? "on" : ""}"></i>`).join("");
+    if (!p || p.need !== need) this.streak.innerHTML = "<i></i>".repeat(need);
+    [...this.streak.children].forEach((el, i) => { const on = i < r.streak; if (p && on && !el.classList.contains("on")) pop(el, .3); el.classList.toggle("on", on); });
     this.streak.hidden = r.hints.length >= r.hintCap;
-    this.items.replaceChildren();
+    // 道具格：没变的按钮原样留着（孩子可能正按着它），只换变了的格子
+    const gained = p && r.hints.length > p.hints.filter(Boolean).length ? r.hints.length - 1 : -1;
     for (let i = 0; i < r.hintCap; i++) {
       const id = r.hints[i];
-      const b = h("button", "it" + (id ? "" : " empty") + (id && newHint === id && i === r.hints.length - 1 ? " new" : ""));
+      const old = this.items.children[i] as HTMLButtonElement | undefined;
+      if (old && old.dataset.id === (id ?? "")) continue;
+      const b = h("button", "it" + (id ? "" : " empty"));
+      b.dataset.id = id ?? "";
       if (id) {
         b.innerHTML = HINT_INFO[id].icon; b.setAttribute("aria-label", HINT_INFO[id].name);
         b.addEventListener("click", () => {
-          const ok = this.onHint?.(id) ?? false;
-          if (ok) this.update();
-          else { b.classList.remove("no"); void b.offsetWidth; b.classList.add("no"); this.g.toast(`${HINT_INFO[id].icon} ${HINT_INFO[id].name}：${HINT_INFO[id].desc}`); }
+          const why = this.onHint ? this.onHint(id) : "打怪的时候才能用";
+          if (why === true) this.update();
+          else { shake(b); this.g.toast(`${HINT_INFO[id].icon} ${HINT_INFO[id].name}：${why || HINT_INFO[id].desc}`); }
         });
       } else b.disabled = true;
-      this.items.append(b);
+      if (old) old.replaceWith(b); else this.items.append(b);
+      // 新得到的道具弹出来；用掉以后后面的道具从右边挪过来、空格淡入
+      if (p) { if (i === gained) pop(b, .3); else play(b, [{ opacity: 0, translate: "24px 0" }, { opacity: 1, translate: "0 0" }], DUR.base); }
     }
+    while (this.items.children.length > r.hintCap) this.items.lastElementChild!.remove();
+    this.prev = { hearts: r.hearts, max: r.maxHearts, stars: r.stars, boons: r.boons.length, streak: r.streak, need, hints: Array.from({ length: r.hintCap }, (_, i) => r.hints[i]) };
   }
 }
 
@@ -95,6 +119,7 @@ export class Game {
   constructor(root: HTMLElement) {
     this.items = (itemsData as Item[]).filter(i => hasVoice("i:" + i.id)); // 读音没核对通过的题不出、不进字册
     this.profile = loadProfile(store.get(PROFILE_KEY));
+    installMotionVars();
     root.innerHTML = `<div id="vp"><div id="stage"><canvas id="gl" width="${STAGE_W}" height="${STAGE_H}" aria-label="战斗场景"></canvas>
       <div id="screen"></div></div></div><div class="rotate"><div><svg viewBox="0 0 64 64" width="96" height="96" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><rect x="20" y="6" width="24" height="40" rx="4"/><path d="M10 54c10 6 34 6 44 0M48 50l6 4-4 6"/></svg><p>横过来玩</p></div></div>`;
     this.stage = root.querySelector("#stage")!;
@@ -104,20 +129,20 @@ export class Game {
     this.world.start();
     this.hud = new Hud(this);
     this.stage.append(this.hud.root);
-    this.hud.root.hidden = true;
     const fit = () => {
       const s = Math.min(innerWidth / STAGE_W, innerHeight / STAGE_H);
-      this.scale = s;
-      this.stage.style.transform = `translate(${(innerWidth - STAGE_W * s) / 2}px, ${(innerHeight - STAGE_H * s) / 2}px) scale(${s})`;
+      this.scale = s; this.ox = (innerWidth - STAGE_W * s) / 2; this.oy = (innerHeight - STAGE_H * s) / 2;
+      this.stage.style.transform = `translate(${this.ox}px, ${this.oy}px) scale(${s})`;
     };
     addEventListener("resize", fit); fit();
     document.addEventListener("pointerdown", () => unlockAudio(), { capture: true });
     this.home();
   }
 
+  /** 屏幕坐标 → 舞台坐标（舞台原点在缩放时算好，拖动时不用每次去量布局） */
+  private ox = 0; private oy = 0;
   toStage(e: { clientX: number; clientY: number }) {
-    const r = this.stage.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / this.scale, y: (e.clientY - r.top) / this.scale };
+    return { x: (e.clientX - this.ox) / this.scale, y: (e.clientY - this.oy) / this.scale };
   }
 
   save() {
@@ -129,16 +154,45 @@ export class Game {
   toast(html: string) {
     if (!this.toasts.isConnected) this.stage.append(this.toasts);
     const t = h("span", "", html);
-    this.toasts.append(t); setTimeout(() => t.remove(), 1900);
+    this.toasts.append(t);
+    setTimeout(() => {
+      // 上面那条走了，下面的平滑地补上来，不是一下跳上去
+      const rest = [...this.toasts.children].filter(x => x !== t) as HTMLElement[];
+      const before = rest.map(x => x.offsetTop);
+      t.remove();
+      rest.forEach((x, i) => { const d = before[i] - x.offsetTop; if (d) play(x, [{ transform: `translateY(${d}px)` }, { transform: "none" }], DUR.base); });
+    }, 1900);
   }
 
-  private show(...els: HTMLElement[]) { this.battle?.destroy(); this.battle = null; this.tutorial?.destroy(); this.tutorial = null; this.hud.setHint(null); this.screen.replaceChildren(...els); }
+  /**
+   * 换画面：旧画面原地淡出，新画面淡入并稍微升起。view 是画面名字：
+   * 同一个画面里刷新（换礼物买了东西、图鉴换一只）不做整页动画，由调用方只动变了的地方。
+   * 动画进行中又换画面也能接上：正在淡出的旧层继续淡完，正在升起的新内容从当前透明度开始淡出。
+   */
+  private view = "";
+  /** 每换一次画面加一；延时要进下一个画面的地方先记下它，到时候对不上就说明孩子已经去别处了 */
+  nav = 0;
+  present(view: string, ...els: HTMLElement[]) {
+    const same = view === this.view && this.screen.childElementCount > 0;
+    this.view = view; this.nav++;
+    if (same) { this.screen.replaceChildren(...els); return; }
+    if (this.screen.childElementCount) {
+      const old = h("div", "leaving");
+      old.inert = true;
+      old.append(...this.screen.childNodes);
+      this.stage.insertBefore(old, this.screen);
+      void leave(old, DUR.quick);
+    }
+    this.screen.replaceChildren(...els);
+    els.forEach((el, i) => enter(el, DUR.press + 40 * Math.min(i, 3), 14, DUR.page));
+  }
+  private show(view: string, ...els: HTMLElement[]) { this.battle?.destroy(); this.battle = null; this.tutorial?.destroy(); this.tutorial = null; this.hud.setHint(null); this.present(view, ...els); }
   /** 点一下就锁住，防止孩子连点 */
   private once(b: HTMLButtonElement, fn: () => void) { b.addEventListener("click", () => { if (b.dataset.done) return; b.dataset.done = "1"; fn(); }); }
 
   // ---------- 首页 ----------
   home() {
-    this.hud.root.hidden = true;
+    this.hud.show(false);
     this.world.setScene("c1"); this.world.setMonster(null);
     const title = h("div", "home-title", `<h1>拼音闯关</h1><div class="seal">山海寻字记</div>`);
     const saved = store.get(RUN_KEY);
@@ -170,18 +224,22 @@ export class Game {
       // 从头玩要点两次，免得孩子误点把这一局清掉
       const fresh = h("button", "btn small fresh", "从头玩");
       fresh.addEventListener("click", () => {
-        if (!fresh.classList.contains("sure")) { fresh.classList.add("sure"); fresh.textContent = "再点一次就从头开始"; sfx("nope"); return; }
+        if (!fresh.classList.contains("sure")) {
+          fresh.classList.add("sure"); fresh.textContent = "再点一次就从头开始"; bump(fresh, 1.08); sfx("nope");
+          setTimeout(() => { fresh.classList.remove("sure"); fresh.textContent = "从头玩"; }, 4000); // 几秒不点第二下就恢复原样
+          return;
+        }
         store.del(RUN_KEY); store.del(NODE_KEY); store.del(PATH_KEY); this.startRun();
       });
       els.push(fresh);
     }
-    this.show(...els);
+    this.show("home", ...els);
   }
 
   /** 新手关；走完或跳过都记下来，以后不再自动出现 */
   private learn(next: () => void) {
-    this.show();
-    this.hud.root.hidden = true;
+    this.show("tutorial-in");
+    this.hud.show(false);
     this.tutorial = new Tutorial(this, () => { this.tutorial = null; this.tips.tutorial = true; this.saveTips(); next(); });
   }
 
@@ -196,9 +254,10 @@ export class Game {
     const f = h("div", "tfinger pulse up", ICON.finger);
     f.style.transform = `translate(${p.x - 18}px, ${p.y}px)`;
     this.stage.append(f);
+    enter(f.firstElementChild!, 0, 16);
     btn.classList.add("glow");
     void say("v:t-hint");
-    setTimeout(() => { f.remove(); btn.classList.remove("glow"); }, 4500);
+    setTimeout(() => { void leave(f); btn.classList.remove("glow"); }, 4500);
     return true;
   }
 
@@ -224,7 +283,7 @@ export class Game {
   map() {
     store.del(NODE_KEY);
     const run = this.run;
-    this.hud.root.hidden = false; this.hud.update();
+    this.hud.show(true); this.hud.update();
     this.world.setScene(run.map.scenes[Math.min(run.layer, 7)]); this.world.setMonster(null);
     const wrap = h("div", "panel mapwrap", `<h2>选下一站，点亮着的</h2>`);
     const grid = h("div", "mapgrid");
@@ -240,19 +299,35 @@ export class Game {
       edges += `<path class="${walked.has(`${n.id}>${nx}`) ? "walked" : ""}" d="M${x1} ${y1} L${x2} ${y2}"/>`;
     }
     grid.innerHTML = `<svg class="edges" viewBox="0 0 ${W} ${H}">${edges}</svg>`;
+    let going = false;
+    const hat = h("div", "hatmark", ICON.kid);
+    // 选了一站：小人沿路走过去，到了再进去（点了别的站不再理会）
+    const go = (n: MapNode, b: HTMLButtonElement) => {
+      if (going) return; going = true;
+      b.classList.add("went");
+      grid.querySelectorAll(".node.can").forEach(x => x.classList.remove("can"));
+      const [x, y] = pos(n);
+      if (current) {
+        const [x0, y0] = pos(current);
+        hat.style.left = `${x}px`; hat.style.top = `${y}px`;
+        play(hat, [{ transform: `translate(${x0 - x}px, ${y0 - y}px)` }, { transform: "none" }], DUR.page, EASE.move);
+      } else { hat.style.left = `${x}px`; hat.style.top = `${y}px`; grid.append(hat); pop(hat, .4); }
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.enter(n); }, DUR.page + DUR.press);
+    };
     for (const layer of run.map.layers) for (const n of layer) {
       const [x, y] = pos(n);
       const can = reachable.has(n.id);
       const b = h("button", "node" + (n.layer < run.layer ? " past" : "") + (n.id === run.nodeId ? " here" : "") + (can ? " can" : n.layer > run.layer ? " locked" : ""), NODE_INFO[n.type].icon + `<span class="lbl">${NODE_INFO[n.type].name}</span>`);
       b.style.left = `${x}px`; b.style.top = `${y}px`;
       b.setAttribute("aria-label", NODE_INFO[n.type].name);
-      if (can) this.once(b, () => this.enter(n)); else b.disabled = true;
+      if (can) b.addEventListener("click", () => go(n, b)); else b.disabled = true;
       grid.append(b);
     }
-    if (current) { const [x, y] = pos(current); const hat = h("div", "hatmark", ICON.kid); hat.style.left = `${x}px`; hat.style.top = `${y}px`; grid.append(hat); }
+    if (current) { const [x, y] = pos(current); hat.style.left = `${x}px`; hat.style.top = `${y}px`; grid.append(hat); }
     wrap.append(grid);
     const home = h("button", "btn small homebtn", `${ICON.home}<span>回首页</span>`); home.addEventListener("click", () => this.home());
-    this.show(wrap, home);
+    this.show("map", wrap, home);
     if (this.profile.runsCompleted === 0 && run.layer <= 1) void say("v:map");
   }
 
@@ -266,7 +341,7 @@ export class Game {
   }
 
   private open(n: MapNode) {
-    this.hud.root.hidden = false; this.hud.update();
+    this.hud.show(true); this.hud.update();
     this.world.setScene(this.run.map.scenes[n.layer - 1]);
     switch (n.type) {
       case "battle": case "elite": case "boss": return this.fight(n.type);
@@ -277,7 +352,7 @@ export class Game {
   }
 
   private fight(kind: "battle" | "elite" | "boss") {
-    this.show();
+    this.show("fight-in");
     this.battle = new Battle(this, kind, () => {
       this.battle = null;
       endBattle(this.run, kind);
@@ -285,7 +360,8 @@ export class Game {
       if (kind === "boss") return this.result(true);
       if (kind === "elite") return this.chest(true);
       this.toast(`${ICON.star} +2 打赢啦！`);
-      setTimeout(() => this.map(), 1100);
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.map(); }, 1100);
     });
   }
 
@@ -301,7 +377,7 @@ export class Game {
   /** 选章节：按顺序解锁 */
   chapters() {
     this.chapter = null;
-    this.hud.root.hidden = true;
+    this.hud.show(false);
     this.world.setScene("c1"); this.world.setMonster(null);
     const done = new Set(this.storyDone());
     const panel = h("div", "panel chapters", `<h2>${ruby("山海寻字记", "shān hǎi xún zì jì")}</h2>`);
@@ -316,33 +392,39 @@ export class Game {
     const book = h("button", "btn small beast-btn", `${BOOK_ICON}<span>${ruby("神兽图鉴", "shén shòu tú jiàn")} ${got} / ${all}</span>`); book.addEventListener("click", () => this.bestiary());
     panel.append(row, book);
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => this.home());
-    this.show(back, panel);
+    this.show("chapters", back, panel);
   }
 
-  /** 神兽图鉴：净化过的神兽可以点开看 3D 模型和来历，没净化的只显示剪影 */
-  private bestiary(pick?: string) {
+  /** 神兽图鉴：净化过的神兽可以点开看 3D 模型和来历，没净化的只显示剪影。换一只时只换模型和右边的介绍 */
+  private bestiary() {
     const got = new Set(this.beasts());
     const all = STORY.chapters.flatMap(c => c.enemies.map(e => ({ c, e })));
-    const cur = all.find(x => x.e.id === pick && got.has(x.e.id)) ?? all.find(x => got.has(x.e.id)) ?? null;
-    this.world.setScene((cur?.c.id ?? "c1") as SceneId);
-    this.world.showcase(cur?.e.id ?? null);
     const list = h("div", "panel beast-list", `<h2>${ruby("神兽图鉴", "shén shòu tú jiàn")}</h2>`);
     const grid = h("div", "beast-grid");
+    const info = h("div", "panel beast-info");
+    const btns = new Map<string, HTMLButtonElement>();
+    const select = (cur: { c: StoryChapter; e: StoryEnemy } | null, first = false) => {
+      btns.forEach((b, id) => b.classList.toggle("on", id === cur?.e.id));
+      this.world.setScene((cur?.c.id ?? "c1") as SceneId);
+      this.world.showcase(cur?.e.id ?? null);
+      info.innerHTML = cur
+        ? `<span class="title">${cur.e.boss ? ruby("镇守神兽", "zhèn shǒu shén shòu") : ruby("山海神兽", "shān hǎi shén shòu")} · ${ruby(cur.c.title, cur.c.titlePy)}</span><b>${ruby(cur.e.title, cur.e.titlePy)}·${ruby(cur.e.name, cur.e.namePy)}</b><p>${ruby(cur.e.defeat, cur.e.defeatPy)}</p>`
+        : `<b>${ruby("还没有神兽", "hái méi yǒu shén shòu")}</b><p>${ruby("去冒险里净化失控的神兽，它们会来到这里", "qù mào xiǎn lǐ jìng huà shī kòng de shén shòu tā men huì lái dào zhè lǐ")}</p>`;
+      if (!first) [...info.children].forEach((el, i) => enter(el, 30 * i, 6, DUR.base));
+    };
     for (const c of STORY.chapters) {
       grid.append(h("span", "beast-ch", ruby(c.title, c.titlePy)));
       for (const e of c.enemies) {
         const has = got.has(e.id);
-        const b = h("button", "beast" + (has ? "" : " locked") + (cur?.e === e ? " on" : "") + (e.boss ? " boss" : ""), `<b>${has ? ruby(e.name, e.namePy) : "？"}</b>`);
-        if (has) b.addEventListener("click", () => this.bestiary(e.id)); else b.disabled = true;
+        const b = h("button", "beast" + (has ? "" : " locked") + (e.boss ? " boss" : ""), `<b>${has ? ruby(e.name, e.namePy) : "？"}</b>`);
+        if (has) { btns.set(e.id, b); b.addEventListener("click", () => { if (!b.classList.contains("on")) select({ c, e }); }); } else b.disabled = true;
         grid.append(b);
       }
     }
     list.append(grid);
-    const info = h("div", "panel beast-info", cur
-      ? `<span class="title">${cur.e.boss ? ruby("镇守神兽", "zhèn shǒu shén shòu") : ruby("山海神兽", "shān hǎi shén shòu")} · ${ruby(cur.c.title, cur.c.titlePy)}</span><b>${ruby(cur.e.title, cur.e.titlePy)}·${ruby(cur.e.name, cur.e.namePy)}</b><p>${ruby(cur.e.defeat, cur.e.defeatPy)}</p>`
-      : `<b>${ruby("还没有神兽", "hái méi yǒu shén shòu")}</b><p>${ruby("去冒险里净化失控的神兽，它们会来到这里", "qù mào xiǎn lǐ jìng huà shī kòng de shén shòu tā men huì lái dào zhè lǐ")}</p>`);
+    select(all.find(x => got.has(x.e.id)) ?? null, true);
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => { this.world.showcase(null); this.chapters(); });
-    this.show(back, list, info);
+    this.show("bestiary", back, list, info);
   }
 
   private async playChapter(c: StoryChapter) {
@@ -369,24 +451,24 @@ export class Game {
   /** 旁白：一段话配朗读，点“继续”往下走 */
   private narrate(title: string, text: string, voice: string, extra = ""): Promise<void> {
     return new Promise(resolve => {
-      this.hud.root.hidden = true;
+      this.hud.show(false);
       this.world.setMonster(null);
       const card = h("div", "panel narration", `<h2>${title}</h2>${extra ? `<div class="bigstars">${extra}</div>` : ""}<p>${text.replace(/\n/g, "<br>")}</p>`);
       const row = h("div", "row");
       if (voice && hasVoice(voice)) { const again = h("button", "btn small", `${ICON.speaker}<span>再听一遍</span>`); again.addEventListener("click", () => void say(voice)); row.append(again); }
       const next = h("button", "btn primary", `${ICON.play}<span>继续</span>`); this.once(next, () => resolve());
       row.append(next); card.append(row);
-      this.show(card);
+      this.show(`narration:${voice || title}`, card);
       if (voice) void say(voice);
     });
   }
 
   /** 敌人登场：名字、口头禅 */
   private async enemyIntro(e: StoryEnemy) {
-    this.hud.root.hidden = false; this.hud.update();
+    this.hud.show(true); this.hud.update();
     this.world.setMonster(e.id);
     const card = h("div", "foe-card" + (e.boss ? " boss" : ""), `<span class="title">${e.boss ? ruby("镇守神兽", "zhèn shǒu shén shòu") : ruby("失控神兽", "shī kòng shén shòu")}</span><b>${ruby(e.title, e.titlePy)}·${ruby(e.name, e.namePy)}</b><p>“${e.says}”</p>`);
-    this.show(card);
+    this.show(`foe:${e.id}`, card);
     sfx("step");
     await wait(500);
     if (hasVoice(`n:${e.id}-says`)) await say(`n:${e.id}-says`); else await wait(1500);
@@ -397,8 +479,8 @@ export class Game {
     const picks = e.boss ? e.sentences : shuffle(this.rng, e.sentences).slice(0, 2);
     const questions = picks.map(s => sentenceQuestion(`${e.id}-${e.sentences.indexOf(s)}`, s.text, s.targets, s.pinyin));
     return new Promise(resolve => {
-      this.show();
-      this.hud.root.hidden = false; this.hud.update();
+      this.show("fight-in");
+      this.hud.show(true); this.hud.update();
       this.storyResolve = resolve;
       this.battle = new Battle(this, e.boss ? "boss" : "battle", () => { this.battle = null; this.storyResolve = null; this.addBeast(e.id); endBattle(this.run, e.boss ? "elite" : "battle"); this.hud.update(); this.save(); resolve(true); }, { kind: e.boss ? "ding" : "blob", model: e.id, questions });
     });
@@ -410,14 +492,14 @@ export class Game {
   private chapterLost() {
     const c = this.chapter!;
     this.storyResolve?.(false); this.storyResolve = null;
-    this.hud.root.hidden = true;
+    this.hud.show(false);
     this.world.setMonster(null);
     const card = h("div", "panel center-card", `<h2>差一点点！</h2><p>心用完啦，再来一次一定能行</p>`);
     const row = h("div", "row");
     const again = h("button", "btn primary", `${ICON.play}<span>这一章再来</span>`); this.once(again, () => void this.playChapter(c));
     const back = h("button", "btn", `${ICON.home}<span>选章节</span>`); back.addEventListener("click", () => this.chapters());
     row.append(again, back); card.append(row);
-    this.show(card);
+    this.show("lost", card);
     void say("v:lose");
   }
 
@@ -436,17 +518,18 @@ export class Game {
       const b = h("button", "panel choice", `<span class="ic${c.type === "hint" && full ? " gold" : ""}">${info.icon}</span><b>${info.name}</b><span>${info.desc}</span>`);
       b.addEventListener("click", () => {
         if (all.some(x => x.dataset.done)) return;
-        b.dataset.done = "1"; b.classList.add("picked");
+        b.dataset.done = "1"; b.classList.add("picked"); row.classList.add("decided");
         const ok = takeChoice(this.run, c);
         if (!ok) this.run.stars += 2;
         sfx("coin");
-        this.hud.update(false, ok && c.type === "hint" ? c.id : null); this.save();
-        setTimeout(() => this.map(), 700);
+        this.hud.update(); this.save();
+        const nav = this.nav;
+        setTimeout(() => { if (this.nav === nav) this.map(); }, 700);
       });
       all.push(b); row.append(b);
     }
     box.append(row);
-    this.show(box);
+    this.show("chest", box);
     sfx("chime");
     void say(elite ? "v:elite" : "v:chest");
   }
@@ -460,7 +543,7 @@ export class Game {
     this.quiz("石像说话啦", "听一听，点对的拼音", "s:" + target.written, ev.options, target.written, ok => {
       if (ok) {
         const hint = pick(this.rng, ["slow", "sweep", "ghost", "trace"] as HintId[]);
-        if (takeChoice(this.run, { type: "hint", id: hint })) { this.toast(`送你 ${HINT_INFO[hint].icon} ${HINT_INFO[hint].name}`); this.hud.update(false, hint); }
+        if (takeChoice(this.run, { type: "hint", id: hint })) { this.toast(`送你 ${HINT_INFO[hint].icon} ${HINT_INFO[hint].name}`); this.hud.update(); }
         else { this.run.stars += 2; this.toast(`${ICON.star} +2`); this.hud.update(); }
       }
       this.save();
@@ -472,28 +555,30 @@ export class Game {
     this.world.setMonster(null);
     const card = h("div", "panel center-card", `<h2>${title}</h2>${art}<p>${ask}</p>`);
     const hear = h("button", "btn small", `${ICON.speaker}<span>再听一遍</span>`);
-    hear.addEventListener("click", () => void say(voice));
+    let auto = true; // 孩子自己点了“再听一遍”或已经作答，还没开始的自动朗读就不再念
+    hear.addEventListener("click", () => { auto = false; void say(voice); });
     const row = h("div", "row");
     let answered = false;
     for (const o of options) {
       const b = h("button", "btn opt", o);
       b.addEventListener("click", async () => {
-        if (answered) return; answered = true;
+        if (answered) return; answered = true; auto = false;
         const ok = o === answer;
         b.classList.add(ok ? "right" : "wrong");
-        row.querySelectorAll("button").forEach(x => { if (x.textContent === answer) x.classList.add("right"); });
+        if (!ok) shake(b);
+        row.querySelectorAll("button").forEach(x => { if (x.textContent === answer) x.classList.add("right"); else if (x !== b) x.classList.add("dim"); });
         sfx(ok ? "coin" : "nope");
         done(ok);
         await say(voice);
         await wait(500);
-        cont.hidden = false;
+        reveal(cont);
       });
       row.append(b);
     }
-    const cont = h("button", "btn primary", `${ICON.play}<span>继续</span>`); cont.hidden = true; this.once(cont, () => this.map());
+    const cont = h("button", "btn primary", `${ICON.play}<span>继续</span>`); cont.style.visibility = "hidden"; this.once(cont, () => this.map());
     card.append(hear, row, cont);
-    this.show(card);
-    void (async () => { if (intro) { await wait(300); await say(intro); } await wait(300); await say(voice); })();
+    this.show(`quiz:${voice}`, card);
+    void (async () => { if (intro) { await wait(300); if (auto) await say(intro); } await wait(300); if (auto) await say(voice); })();
   }
 
   // ---------- 小游戏：左右配对 ----------
@@ -505,17 +590,17 @@ export class Game {
     const row = h("div", "row pairs");
     const left = h("div", "pair-col left"), right = h("div", "pair-col right");
     let selL: HTMLButtonElement | null = null, selR: HTMLButtonElement | null = null, made = 0;
-    const cont = h("button", "btn primary", `${ICON.play}<span>继续</span>`); cont.hidden = true; this.once(cont, () => this.map());
+    const cont = h("button", "btn primary", `${ICON.play}<span>继续</span>`); cont.style.visibility = "hidden"; this.once(cont, () => this.map());
     const leftBtns: HTMLButtonElement[] = [], rightBtns: HTMLButtonElement[] = [];
-    const finish = () => { this.run.stars += made; this.hud.update(); this.save(); if (made) this.toast(`${ICON.star} +${made}`); cont.hidden = false; };
+    const finish = () => { this.run.stars += made; this.hud.update(); this.save(); if (made) this.toast(`${ICON.star} +${made}`); reveal(cont); };
     const tryPair = async () => {
       if (!selL || !selR) return;
       const a = selL, b = selR; selL = selR = null;
       const s = compose([a.textContent!, b.textContent!], 1);
       a.classList.remove("sel"); b.classList.remove("sel");
-      if (!s) { sfx("nope"); this.toast("拼不出来，换一个试试"); return; }
+      if (!s) { sfx("nope"); shake(a); shake(b); this.toast("拼不出来，换一个试试"); return; }
       sfx("coin"); a.classList.add("done"); b.classList.add("done"); made++;
-      dots.children[made - 1]?.classList.add("on");
+      const dot = dots.children[made - 1]; if (dot) { dot.classList.add("on"); pop(dot, .4); }
       this.toast(s);
       if (hasVoice("s:" + s)) await say("s:" + s);
       const restL = leftBtns.filter(x => !x.classList.contains("done")), restR = rightBtns.filter(x => !x.classList.contains("done"));
@@ -537,7 +622,7 @@ export class Game {
     ev.finals.forEach(t => { const b = mk(t, "R"); rightBtns.push(b); right.append(b); });
     row.append(left, h("span", "plus big", "+"), right);
     card.append(dots, row, cont);
-    this.show(card);
+    this.show("pairs", card);
     void say("v:pairs");
   }
 
@@ -551,7 +636,8 @@ export class Game {
     this.once(rest, () => {
       if (full) this.run.stars += 2; else campHeal(this.run);
       sfx("chime"); this.hud.update(); this.save();
-      setTimeout(() => this.map(), 800); // 停一下，让孩子看到心回来了
+      const nav = this.nav;
+      setTimeout(() => { if (this.nav === nav) this.map(); }, 800); // 停一下，让孩子看到心回来了；这期间点了别的就不再跳
     });
     row.append(rest);
     const errs = this.run.errors.map(id => this.items.find(i => i.id === id)).filter((i): i is Item => !!i && i.kind === "char");
@@ -566,7 +652,7 @@ export class Game {
       row.append(learn);
     }
     card.append(row);
-    this.show(card);
+    this.show("camp", card);
     void say("v:camp");
   }
 
@@ -578,11 +664,11 @@ export class Game {
     store.del(RUN_KEY); store.del(NODE_KEY); store.del(PATH_KEY);
     store.set(PROFILE_KEY, saveProfile(this.profile));
     this.world.setMonster(null);
-    this.hud.root.hidden = true;
+    this.hud.show(false);
     const fresh = this.profile.collected.slice(this.collectedAtStart).map(id => this.items.find(i => i.id === id)).filter((i): i is Item => !!i);
     const card = h("div", "panel center-card result", `<h2>${won ? "闯关成功！" : `走到第 ${run.layer} 站啦！`}</h2>
       <p>${won ? "字都夺回来啦" : "星星都带回家了"}${this.profile.level > before ? "，真厉害，升级啦！" : ""}</p>
-      <div class="bigstars">${ICON.star}+${run.stars}</div>`);
+      <div class="bigstars">${ICON.star}+<span>0</span></div>`);
     if (fresh.length) {
       const list = h("div", "newly", `<p>新寻回 ${fresh.length} 个字，点一点听听</p>`);
       const chips = h("div", "chips");
@@ -594,13 +680,15 @@ export class Game {
     const back = h("button", "btn", `${ICON.home}<span>回首页</span>`); back.addEventListener("click", () => this.home());
     row.append(again, back);
     card.append(row);
-    this.show(card, h("div", "pill stars home-stars", `${ICON.star}<span>${this.profile.stars}</span>`));
+    this.show("result", card, h("div", "pill stars home-stars", `${ICON.star}<span>${this.profile.stars}</span>`));
+    setTimeout(() => tick(card.querySelector(".bigstars span")!, run.stars), DUR.page); // 这一局得的星星滚上来
     sfx("chime"); if (won) { setTimeout(() => sfx("coin"), 300); this.world.cheer(); }
     void say(won ? "v:win" : "v:lose");
   }
 
   // ---------- 换礼物（用星星） ----------
-  private shop() {
+  /** changed：刚买 / 刚换的那一件；before：买之前的星星数（数字滚下来） */
+  private shop(changed?: string, before?: number) {
     // 小主角穿这身衣服的样子
     const look = (id: OutfitId) => { const red = id === "jacket"; return `<svg viewBox="0 0 64 64" width="130" height="130" fill="none" stroke="#2b2a26" stroke-width="2.2" stroke-linejoin="round"><path d="M22 36h20l2 14H20z" fill="#a8c6e4"/><path d="M22 50v8M42 50v8" stroke-width="6" stroke="#a8c6e4"/><path d="M20 24h24l4 14H16z" fill="${red ? "#c4483a" : "#f4f1ea"}"/><path d="M27 24q5 4 10 0" stroke="${red ? "#e3c25a" : "#7cc9c0"}" stroke-width="3"/>${red ? '<circle cx="32" cy="30" r="1.6" fill="#e3c25a"/><circle cx="32" cy="35" r="1.6" fill="#e3c25a"/>' : '<rect x="29" y="28" width="7" height="4" rx="1" fill="#8cc26a" stroke="none"/>'}<circle cx="32" cy="14" r="9" fill="#f0cfae"/><path d="M23 13c0-6 4-9 9-9s9 3 9 9l-3-4-2 3-2-4-2 3-2-4-2 4-2-3z" fill="#22201d"/><path d="M28 18q4 3 8 0"/></svg>`; };
     const m = this.profile.meta;
@@ -610,7 +698,7 @@ export class Game {
       { id: "extra-slot" as const, name: "多一格道具", desc: "多带一个道具", pv: `<span class="pv-ic">${BOON_INFO.bag.icon}</span>`, cost: SHOP[2].cost, owned: m.extraSlot },
     ];
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => this.home());
-    const stars = h("div", "pill stars home-stars", `${ICON.star}<span>${this.profile.stars}</span>`);
+    const stars = h("div", "pill stars home-stars", `${ICON.star}<span>${before ?? this.profile.stars}</span>`);
     const row = h("div", "shop");
     for (const w of wares) {
       const isRobe = w.id === "outfit-jacket";
@@ -618,40 +706,54 @@ export class Game {
       const label = !w.owned ? `<span class="cost">${ICON.star}${w.cost}</span>` : isRobe ? (m.outfit === "jacket" ? "换回白 T 恤" : "穿上红色小褂") : "已拿到";
       const btn = h("button", "btn small", label);
       btn.addEventListener("click", () => {
-        if (w.owned) { if (isRobe) { this.wear(m.outfit === "jacket" ? "tee" : "jacket"); sfx("snap"); this.shop(); } return; }
-        if (!buy(this.profile, w.id)) { sfx("nope"); this.toast(`还差 ${w.cost - this.profile.stars} 颗星`); return; }
-        sfx("coin"); if (isRobe) this.wear("jacket"); this.save(); this.shop();
+        if (w.owned) { if (isRobe) { this.wear(m.outfit === "jacket" ? "tee" : "jacket"); sfx("snap"); this.shop(w.id); } return; }
+        const had = this.profile.stars;
+        if (!buy(this.profile, w.id)) { sfx("nope"); shake(btn); this.toast(`还差 ${w.cost - this.profile.stars} 颗星`); return; }
+        sfx("coin"); if (isRobe) this.wear("jacket"); this.save(); this.shop(w.id, had);
       });
       card.append(btn); row.append(card);
+      if (changed === w.id) { bump(card.querySelector(".pv")!, 1.12); play(btn, [{ opacity: 0 }, { opacity: 1 }], DUR.quick); }
     }
-    this.show(back, stars, row);
+    this.show("shop", back, stars, row);
+    if (before !== undefined) tick(stars.querySelector("span")!, this.profile.stars);
   }
 
   private wear(id: OutfitId) { this.profile.meta.outfit = id; this.world.setOutfit(id); this.save(); }
 
   // ---------- 字册 ----------
-  private book(tab: "char" | "word" | "idiom" = "char") {
+  /** 换标签只换下面的字，标签的金底淡过去，整页不动 */
+  private book() {
     const got = new Set(this.profile.collected);
-    const list = this.items.filter(i => i.kind === tab);
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => this.home());
     const panel = h("div", "panel book", `<h2>字册 · 寻回 ${this.items.filter(i => got.has(i.id)).length} / ${this.items.length}</h2>`);
     const tabs = h("div", "tabs");
+    let grid = h("div", "grid");
+    const fill = (tab: "char" | "word" | "idiom", first = false) => {
+      tabs.querySelectorAll<HTMLElement>(".btn").forEach(b => b.classList.toggle("on", b.dataset.k === tab));
+      const g = h("div", "grid" + (tab === "idiom" ? " wide" : ""));
+      for (const it of this.items.filter(i => i.kind === tab)) {
+        const has = got.has(it.id);
+        const e = h("button", `entry ${it.kind}` + (has ? "" : " locked"), has ? `${it.pic ? picSvg(it.pic, 40) : ""}<span class="p">${it.pinyin.join(" ")}</span><span class="h">${it.hanzi}</span>` : `<span class="h">？</span>`);
+        if (has) e.addEventListener("click", () => { bump(e, 1.08); void say("i:" + it.id); }); else e.disabled = true;
+        g.append(e);
+      }
+      grid.replaceWith(g); grid = g;
+      if (!first) play(g, [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], DUR.base);
+    };
     for (const [k, name, n] of [["char", "字", 1], ["word", "词语", 2], ["idiom", "成语", 4]] as const) {
-      const b = h("button", "btn" + (k === tab ? " on" : ""), `${name}<span class="sq">${"<i></i>".repeat(n)}</span>`); b.addEventListener("click", () => this.book(k)); tabs.append(b);
-    }
-    const grid = h("div", "grid" + (tab === "idiom" ? " wide" : ""));
-    for (const it of list) {
-      const has = got.has(it.id);
-      const e = h("button", `entry ${it.kind}` + (has ? "" : " locked"), has ? `${it.pic ? picSvg(it.pic, 40) : ""}<span class="p">${it.pinyin.join(" ")}</span><span class="h">${it.hanzi}</span>` : `<span class="h">？</span>`);
-      if (has) e.addEventListener("click", () => { e.classList.remove("ping"); void e.offsetWidth; e.classList.add("ping"); void say("i:" + it.id); }); else e.disabled = true;
-      grid.append(e);
+      const b = h("button", "btn", `${name}<span class="sq">${"<i></i>".repeat(n)}</span>`); b.dataset.k = k;
+      b.addEventListener("click", () => { if (!b.classList.contains("on")) fill(k); }); tabs.append(b);
     }
     panel.append(tabs, grid);
-    this.show(back, panel);
+    fill("char", true);
+    this.show("book", back, panel);
   }
 }
 
 const BOOK_ICON = `<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M16 8c-3-2-7-3-12-2v19c5-1 9 0 12 2 3-2 7-3 12-2V6c-5-1-9 0-12 2zM16 8v19"/></svg>`;
+
+/** 一直占着位置的按钮（继续）：答完才淡入，卡片不会突然变长 */
+function reveal(el: HTMLElement) { el.style.visibility = ""; enter(el, 0, 10); }
 
 async function tryFullscreen() {
   const standalone = matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;

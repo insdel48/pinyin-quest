@@ -36,9 +36,10 @@ export function preload(keys: string[]) { if (ctx) keys.forEach(k => void load(k
 /** 播放一条读音；播完（或没有这条读音）时返回。会打断正在播的读音。 */
 export async function say(key: string, rate = 1): Promise<void> {
   if (!ctx) return;
+  const me = ++req; // 后点的读音优先：加载完时如果已经有更新的请求，或被停掉了（跳过、换画面），就不再播
   const buf = await load(key);
-  if (!buf) return;
-  stopVoice();
+  if (!buf || me !== req) return;
+  stopCurrent();
   return new Promise(resolve => {
     const src = ctx!.createBufferSource();
     src.buffer = buf; src.playbackRate.value = rate;
@@ -49,7 +50,10 @@ export async function say(key: string, rate = 1): Promise<void> {
   });
 }
 
-export function stopVoice() { try { current?.stop(); } catch { /* 已经停了 */ } current = null; }
+/** 停掉正在播的读音，连同还在加载、等着播的读音一起作废 */
+let req = 0;
+export function stopVoice() { req++; stopCurrent(); }
+function stopCurrent() { try { current?.stop(); } catch { /* 已经停了 */ } current = null; }
 
 export async function sayAll(keys: string[], gap = 180) {
   for (const k of keys) { if (!hasVoice(k)) continue; await say(k); await wait(gap); }
