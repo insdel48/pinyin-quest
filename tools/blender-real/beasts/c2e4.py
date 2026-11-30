@@ -8,16 +8,17 @@ from common import cord
 
 from kit import SHOULDER, armor
 from materials import guardian_palette
-from beasts.forms_ch2 import (CLOUDS, KITE, ROYAL, SIDES, carved_lock, flowing_toolmarks, mineral_ribbons, abraded_swatches, ears, feline_face, fitted_plate, fixture, legs_from,
-                             move, rig_for, sculpt_castings, swatch, tail_lofts, torso, trace)
+from beasts.relief_bake import Finish, bake_relief, emboss
+from beasts.forms_ch2 import (CLOUDS, KITE, ROYAL, SIDES, carved_lock, flowing_toolmarks, abraded_swatches, ears, feline_face, fitted_plate, fixture, legs_from,
+                             move, rig_for, swatch, tail_lofts, torso, trace)
 
 STUDIO_SIZE=3.05
 CAMERAS=[("concept",(.04,0,1.46),-.79,.061,4.65)]
 HAZE=(("Front.L",(-.98,.59,2.12),(-.81,.69,2.25),(-.59,.77,2.42),.077),
       ("Spine",(.62,.42,2.04),(.90,.58,2.21),(1.14,.62,2.30),.078))
 LEGS=legs_from(
-    ((-.91,.51,1.74),(-1.04,.535,.92),(-.99,.58,.255),(-1.24,.587,.086)),
-    ((1.02,.448,1.51),(.80,.477,.87),(1.301,.514,.251),(1.17,.529,.080)),stagger=.167)
+    ((-.91,.581,1.74),(-1.04,.614,.92),(-.99,.632,.275),(-1.24,.638,.086)),
+    ((1.02,.484,1.51),(.80,.536,.87),(1.301,.561,.274),(1.17,.575,.080)),stagger=.167)
 JOINTS=[(.98,0,1.63),(-.58,0,1.79),(-1.07,0,1.98),(-1.55,0,2.30),
         (-1.60,0,2.15),(-2.02,0,2.02)]
 TAIL=[(1.43,.02,1.65),(1.93,.10,1.67),(2.26,.19,1.93),(2.36,.26,2.46)]
@@ -45,7 +46,7 @@ def tapered_bands(x,z,guides):
         t=np.clip((z-z0)/(z1-z0),0,1)
         center=x0 + bend*t + wave*np.sin(math.pi*t*1.21) + .037*np.sin(math.tau*t+x0*3)
         taper=np.maximum(.002,width*np.maximum(0,np.sin(math.pi*t))**.51*(.91+.15*np.sin(10*t+x0*4)))
-        mask=np.maximum(mask,np.clip((taper-abs(x-center))/.012+.5,0,1)
+        mask=np.maximum(mask,np.clip((taper+.007-abs(x-center))/(.47*taper+.014),0,1)
                         *np.clip(np.minimum(z-z0,z1-z)/.04,0,1))
     return mask
 
@@ -71,14 +72,13 @@ def stripes(x,y,z,nx,ny,nz):
     for i in range(4):
         curve=.22+i*.226+.45*(x+1.04)+.085*np.sin((x+1.14)*10+i)
         width=.060+.007*(i%2)
-        band=np.clip((width-abs(z-curve))/.013+.5,0,1)
+        band=np.clip((width+.008-abs(z-curve))/(width*.46+.013),0,1)
         side=np.maximum(side,band*foreground)
     side*=np.clip((yabs-.07)*6.4+np.maximum(nz,0)*.67,0,1)
     grain,ridge=flowing_toolmarks(x,y,z,nx,ny,nz,scale=3.5)
-    vein,lip=mineral_ribbons(x,y,z)
-    bevel=4*side*(1-side)
-    silver=side*(.73+.19*(1-grain)+.08*lip)
-    return np.maximum(silver,.12*vein), .91*bevel-1.42*side+.73*ridge-.89*grain-.28*vein
+    bevel=np.exp(-((side-.27)/.20)**2)*np.clip(side*7,0,1)
+    silver=side**1.48*(.88+.10*(1-grain))
+    return .009*bevel-.021*side**1.36+.004*ridge-.0040*grain,silver
 
 
 def cheek_stripes(x,y,z,nx,ny,nz):
@@ -88,7 +88,7 @@ def cheek_stripes(x,y,z,nx,ny,nz):
            [(-1.740,2.118),(-1.66,2.159),(-1.54,2.229)]]
     mark=trace(x,z,paths,.026)*np.clip((abs(y)-.13)*7,0,1)
     grain,ridge=flowing_toolmarks(x,y,z,nx,ny,nz,scale=4.2)
-    return mark*.94,.67*ridge-.81*grain-1.26*mark
+    return .003*ridge-.003*grain-.011*mark+.004*4*mark*(1-mark),mark*.87
 
 
 def ruff(rig,a):
@@ -146,13 +146,13 @@ def plates(rig,a,body):
               cord("Violet line at crown edge",[p+normal*.009 for p in crack],.004,a["glow"],5)]
     armor(rig,a,1,"Head",center,u,v,KITE,.081,ROYAL,fracture,
           finish=("Ivory slab","Recess","Rim","Silver bronze"),detail=1.05)
-    armor(rig,a,2,"Chest",(-1.378,0,1.639),(0,-.542,0),(-.147,0,.461),KITE,.133,
+    armor(rig,a,2,"Chest",(-1.412,0,1.639),(0,-.630,0),(-.148,0,.467),KITE,.133,
           CLOUDS,finish=FINISH,detail=1.04,fissure=True)
     for i,(sign,side) in enumerate(SIDES,3):
         x=LEGS["Front."+side][0][0]
-        armor(rig,a,i,"Front."+side,(x,sign*.611,1.872),(-sign*.432,0,0),
+        armor(rig,a,i,"Front."+side,(x,sign*.691,1.902),(-sign*.432,0,0),
               (.109,-sign*.232,.424),SHOULDER,.147,"cloud",finish=FINISH,detail=1.03,fissure=True)
-    fitted_plate(rig,a,5,"Spine",body,(.53,0,2.165),(.591,0,-.055),(0,.468,0),SHOULDER,.104,
+    fitted_plate(rig,a,5,"Spine",body,(.53,0,2.185),(.591,0,-.055),(0,.510,0),SHOULDER,.104,
           CLOUDS,finish=FINISH,detail=1.03,fissure=True)
 
 
@@ -162,11 +162,12 @@ def sculpt(rig):
     body=torso(rig,a,LEGS,
         ([(-1.28,0,1.62),(-1.06,0,1.67),(-.79,0,1.69),(-.42,0,1.68),
           (.00,0,1.66),(.43,0,1.59),(.81,0,1.561),(1.17,0,1.58),(1.48,0,1.626)],
-         [(.294,.350),(.596,.642),(.653,.668),(.566,.586),(.384,.435),
-          (.408,.469),(.529,.547),(.413,.437),(.128,.149)]),
+         [(.329,.422),(.638,.746),(.692,.794),(.603,.692),(.414,.501),
+          (.427,.513),(.560,.599),(.432,.472),(.128,.153)]),
         ([(-.79,0,1.46),(-1.02,0,1.83),(-1.22,0,2.11),(-1.53,0,2.32)],
-         [(.322,.342),(.492,.472),(.448,.400),(.261,.259)]),
-        ((.386,.436,.192),(.361,.423,.173)),foot="Stone",foot_size=(.467,.482,.244),resolution=.016,tris=12300)
+         [(.351,.396),(.534,.538),(.470,.445),(.269,.273)]),
+        ((.437,.473,.221),(.406,.459,.199)),foot="Stone",foot_size=(.510,.516,.252),resolution=.016,tris=12300,ankle_overlap=.30)
+    emboss(body,stripes,amount=.36)
     head=feline_face(rig,a,(-1.691,0,2.355),(1.46,1.55,1.25),fangs=.137,jaw_drop=.058)
     ears(rig,a,(-1.51,.282,2.494),(-1.32,.488,2.687),width=.125)
     ruff(rig,a)
@@ -182,9 +183,10 @@ def sculpt(rig):
             .071+.009*(i%2),a["Stone"],(0,1,.17),edge=a["Highlight"])
     fixture("Swept tiger tail plume",rig,"Tail.03",plumes,ratio=.52)
     plates(rig,a,body)
-    marble=((.773,.752,.702),(.392,.405,.410),.44,.035,.75)
-    return a,[body,head],lambda:sculpt_castings(a,"White tiger",
-         [(body,marble,stripes),(head,marble,cheek_stripes)],tile=1024,relief_tint=.13)
+    jade=Finish((.793,.780,.726),(.426,.414,.373),(.916,.903,.851),
+                (.302,.320,.336),.46,.06,.71,groove_depth=.022,edge_height=.009)
+    return a,[body,head],lambda:bake_relief(a,"Baihu chased jade",
+         [(body,jade,stripes),(head,jade,cheek_stripes)])
 
 
 def animate(rig):
