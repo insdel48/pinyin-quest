@@ -4,11 +4,12 @@ import math
 import numpy as np
 from mathutils import Vector
 
-from common import bone_parent, cord, merge, simplify, skin, smooth_path, sphere, surface, sweep
+from bake import bleed, normal_from_height, rasterize, recess_and_ao
+from common import TextureAtlas, bone_parent, cord, merge, simplify, skin, smooth_path, sphere, surface, sweep
 from form import cloven_hoof, curl_tip, fluted_ribbon, jointed_limb
 from kit import animate_clips, cast_union, guardian_rig, leg_names, profile, rotation, transition
 from materials import guardian_palette
-from bronze import line_distance
+from bronze import line_distance, unwrap
 from sculpt_bake import FAMILIES, bake_sculpt
 
 
@@ -34,6 +35,19 @@ def palette(name, details, surfaces, *, size=1024):
             orm[:,:,0] *= 1-.24*groove
             orm[:,:,1] += .12*groove-.19*polished
             height=.17*flow+.09*polished
+        elif style == "serpent":
+            row=v*rows
+            along=2*np.abs((u*columns+.5*(np.floor(row)%2))%1-.5)
+            cut=row%1-.15-.58*along**2
+            seam=np.exp(-(cut/.105)**2)
+            crest=np.exp(-((cut-.19)/.12)**2)
+            # Supply all pigment from the scale profile, with a muted belly.
+            belly=np.clip((np.cos(u*math.tau)-.28)*1.4,0,1)
+            face=np.array((.255,.281,.205))+belly[...,None]*np.array((.071,.041,.012))
+            base[:]=face+crest[...,None]*np.array((.18,.132,.064))-seam[...,None]*np.array((.13,.09,.063))
+            orm[:,:,0]=1-.34*seam
+            orm[:,:,1]=.53+.17*seam-.19*crest
+            height=.33*crest-.41*seam
         elif style in ("scale", "band"):
             row = v * rows
             stagger = .5 * (np.floor(row) % 2) if style == "scale" else 0
@@ -232,6 +246,76 @@ def surface_bake(atlas, label, family, objects, *, tile=1024, overrides=None):
                 del FAMILIES[material_key]
 
     return atlas,[obj for obj,_,_ in sections],bake
+
+
+def relief_bake(atlas, label, pieces, *, tile=768):
+    """Use authored relief and physical cavities for pigment, wear and normals."""
+    def bake():
+        material=atlas.make_material("Sculpt with baked recesses",0)
+        rows=(len(pieces)+1)//2
+        width,height=tile*min(2,len(pieces)),tile*rows
+        textures=[np.ones((height,width,4),dtype=np.float32) for _ in range(3)]
+        for index,(obj,finish,design) in enumerate(pieces):
+            unwrap(obj)
+            mesh=obj.data
+            transform=obj.matrix_world
+            xyz=np.array([tuple(transform@v.co) for v in mesh.vertices])
+            normals=np.array([tuple(transform.to_3x3()@v.normal) for v in mesh.vertices])
+            fields=np.column_stack((xyz,normals,recess_and_ao(mesh,.10))).astype(np.float32)
+            maps,mask=rasterize(mesh,tile,fields)
+            x,y,z,nx,ny,nz,curvature,ao=maps.transpose(2,0,1)
+            groove,edge=design(x,y,z,nx,ny,nz) if design else (0,0)
+            base,shine,oxide,roughness,metal=finish
+            recess=np.clip(.76*groove+np.maximum(curvature-.08,0)*.74+.63*ao,0,.89)
+            wear=np.clip(.74*edge+np.maximum(-curvature-.055,0)*.92,0,.82)*(1-.75*recess)
+            color=np.array(base)+wear[...,None]*np.subtract(shine,base)
+            color+=recess[...,None]*np.subtract(oxide,base)
+            orm=np.stack((1-.45*ao-.21*recess,
+                          roughness+.17*recess-.21*wear,
+                          metal-.21*recess+.12*wear),axis=-1)
+            relief=np.broadcast_to(.17*edge-.30*groove,ao.shape).astype(np.float32)
+            relief=bleed(relief[...,None],mask,9)[:,:,0]
+            normal=normal_from_height(relief,5.5)
+            left,bottom=(index%2)*tile,(index//2)*tile
+            for dest,source in zip(textures,(color,orm,normal),strict=True):
+                dest[bottom:bottom+tile,left:left+tile,:3]=bleed(
+                    np.clip(source,0,1).astype(np.float32),mask,9)
+            for item in mesh.uv_layers.active.data:
+                u,v=item.uv
+                item.uv=((left+3+(tile-6)*u)/width,(bottom+3+(tile-6)*v)/height)
+            mesh.materials.clear()
+            mesh.materials.append(material)
+            for polygon in mesh.polygons:
+                polygon.material_index=0
+        nodes=[n for n in material.node_tree.nodes if n.type=="TEX_IMAGE"]
+        for node,pixels,title,space in zip(nodes,textures,("Cast color","Cavity ORM","Relief normal"),
+                                          ("sRGB","Non-Color","Non-Color"),strict=True):
+            node.image=TextureAtlas.pack_image(f"{label} {title}",pixels,space)
+    return atlas,[obj for obj,_,_ in pieces],bake
+
+
+def emboss(obj, design, depth):
+    """Give broad relief a physical edge while the fine cuts stay in the texture."""
+    vertices=obj.data.vertices
+    coords=np.array([tuple(v.co) for v in vertices])
+    normals=np.array([tuple(v.normal) for v in vertices])
+    groove,edge=design(*coords.T,*normals.T)
+    amplitude=(.55*edge-.42*groove)*depth*np.clip((coords[:,2]-.13)*4,0,1)
+    for vertex,normal,offset in zip(vertices,normals,amplitude,strict=True):
+        vertex.co+=Vector(normal)*offset
+    obj.data.update()
+    return obj
+
+
+def cloud_relief(x,y,z,nx,ny,nz):
+    row=(z+.08*x)/.305
+    u=np.mod((x+.27*z)/.365+.5*(np.floor(row)%2),1)
+    v=np.mod(row,1)
+    scroll=[(.05,.16),(.21,.40),(.51,.68),(.75,.73),(.88,.58),(.80,.36),
+            (.60,.27),(.44,.36),(.46,.52),(.62,.56),(.67,.45)]
+    distance=line_distance(u,v,scroll)
+    flank=np.clip(abs(ny)*1.5-.04,0,1)*np.clip((z-.14)*3,0,1)
+    return flank*np.exp(-(distance/.061)**2),flank*np.exp(-((distance-.107)/.048)**2)
 
 
 def mineral_engraving(x,y,z,nx,ny,nz):

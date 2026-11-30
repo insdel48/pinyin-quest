@@ -4,9 +4,9 @@ import math
 from common import bone_parent, cord, sphere, skin, surface
 from form import spiral_relief
 from kit import DOME, armor, cast_union, violet_eye
-from beasts.forms_ch5 import (animate_quadruped, casting, flame_lock, frost_rosette, locks, loft,
+from beasts.forms_ch5 import (animate_quadruped, casting, cloud_relief, emboss, flame_lock, frost_rosette, locks, loft,
                               jade_scrolls, paired_legs, palette, quadruped, stance_body,
-                              surface_bake, swatch, tapered)
+                              relief_bake, surface_bake, swatch, tapered)
 
 SCALE=.970
 STUDIO_SIZE=2.3
@@ -212,8 +212,23 @@ def sculpt(rig):
                  cord("Gilt hem along curved saddle armour",edge,.017,a["Winter bronze"],7,3)]
     armor(rig,a,3,"Spine",(.267,0,1.632),(.618,0,.010),(0,.335,0),DOME,.094,"cloud",panels,
           finish=FINISH,fissure=True)
-    return surface_bake(a,"Fuzhu",((.753,.789,.824),(.963,.981,.99),(.59,.644,.707),.37,.095),
-                        [(body,jade_scrolls),(head,jade_scrolls)])
+    # Keep the head on its original bake; the extra atlas is for the body alone.
+    _, meshes, old_bake=surface_bake(a,"Fuzhu",((.753,.789,.824),(.963,.981,.99),(.59,.644,.707),.37,.095),
+                                   [(body,jade_scrolls),(head,jade_scrolls)])
+
+    def jade_clouds(x,y,z,nx,ny,nz):
+        groove,edge=cloud_relief(x,.97*y,z+.045*x,nx,ny,nz)
+        return .53*groove,.64*edge
+
+    jade=((.798,.834,.870),(.959,.981,.998),(.665,.715,.771),.40,.095)
+    _, _, cast_jade=relief_bake(a,"Fuzhu white jade cloud relief",[(body,jade,jade_clouds)],tile=1024)
+
+    def bake_textures():
+        old_bake()
+        emboss(body,jade_clouds,.0035)
+        cast_jade()
+
+    return a,meshes,bake_textures
 
 
 def animate(rig):

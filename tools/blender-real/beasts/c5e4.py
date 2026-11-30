@@ -3,14 +3,12 @@ import math
 
 from mathutils import Vector
 
-import numpy as np
-
 from bronze import engravings
 from common import bone_parent, cord, skin, smooth_path, sphere, surface, sweep
 from form import spiral_relief
 from kit import armor, cast_union, rotation, violet_eye
-from beasts.forms_ch5 import (animate_quadruped, casting, flame_lock, locks, loft, paired_legs,
-                              palette, quadruped, stance_body, surface_bake, swatch, tapered)
+from beasts.forms_ch5 import (animate_quadruped, casting, emboss, flame_lock, locks, loft, paired_legs,
+                              palette, quadruped, stance_body, relief_bake, swatch, tapered)
 
 STUDIO_SIZE=3.0
 CAMERAS=[("concept",(-.015,0,1.49),-.85,.077,4.17)]
@@ -102,12 +100,17 @@ def skull(rig,a):
                 .043,a["Fire-worn bronze lips"],normal=(0,sign,.14),
                 curl=.039+.007*index,turn=(-.17,0,1),degrees=140))
         casting(rig,"Patinated orbital ridges, nostrils and canines","Head",facial,.51)
-        for i in range(4):
-            x=-1.55+.045*i
-            y=sign*(.047+.036*i)
-            mandible+=locks("Separate curled beard lock",[(x,y,1.795),(x-.028,y+sign*.029,1.695),
-                (x+.007,y+sign*.052,1.582),(x+.058,y+sign*.044,1.51+.049*i)],.049,
-                (a["Rim oxidation"],a["Antique cast gold"]),normal=(0,sign,.1),curl=.052)
+        for i in range(5):
+            x=-1.688+.044*i
+            y=sign*(.027+.035*i)
+            length=.258-.018*i
+            mandible.append(flame_lock("Spread curls beneath the bronze chin",[
+                (x+.054,y,1.805),(x-.005,y+sign*.018,1.72),
+                (x-.026,y+sign*.035,1.805-.76*length),
+                (x+.014,y+sign*(.085+.018*(i%2)),1.805-length)],
+                .049-.004*i,a["Fire-worn bronze lips" if i%3==0 else "Fluted bronze locks"],
+                normal=(-.68,sign*.72,.14),curl=.055-.005*i,
+                turn=(.25,sign*.43,1),degrees=150+10*(i%2)))
     head=cast_union("Taotie skeletal bronze face",forms,metal,.010,4440)
     bone_parent(head,rig,"Head")
     casting(rig,"Hinged jaw with cast beard","Jaw",mandible,.45)
@@ -147,23 +150,23 @@ def horns_and_mane(rig,a):
                    direction*.004*math.cos(t*3) for t in (math.tau*j/16 for j in range(17))]
             parts.append(cord("Embossed band around ringed horn",ridge,.0061,a["Rim oxidation"],5))
         casting(rig,"Monumental banded bronze horn","Head",parts,.46)
-        for tier,count in enumerate((6,8)):
+        for tier,count in enumerate((8,10)):
             locks_row=[]
             for i in range(count):
                 t=i/(count-1)
                 x=-1.205+.31*t+.048*tier
                 y=sign*(.201+.092*t+.085*tier)
-                z=2.38-.58*t+.037*tier
-                reach=.37+.112*math.sin(t*math.pi)+.063*math.sin(i*1.79+tier)
+                z=2.41-.568*t+.037*tier
+                reach=.41+.132*math.sin(t*math.pi)+.105*math.sin(i*2.19+tier)
                 arch=.074+.075*math.cos(i*1.96+tier)
                 material="Fire-worn bronze lips" if (i+tier)%3==0 else "Fluted bronze locks"
                 locks_row.append(flame_lock("Deep flutes along the swept Taotie mane",
                     [(x,y,z),(x+.24*reach,y+sign*.103,z+.52*arch),
                     (x+.64*reach,y+sign*(.143+.017*math.cos(i*1.8)),z+arch-.034),
-                    (x+.98*reach,y+sign*.140,z+.68*arch-.047)],.089+.033*math.sin(math.pi*t),
-                    a[material],normal=(0,sign,.23),curl=.056+.058*math.sin(i*1.48+tier)**2,
-                    turn=(-.34,-sign*.22,1),degrees=153+15*(i%3)))
-            casting(rig,"Layered bronze mane","Head" if tier==0 else "Neck",locks_row,.475)
+                    (x+.98*reach,y+sign*.179,z+.70*arch-.033-.089*t)],.076+.025*math.sin(math.pi*t),
+                    a[material],normal=(0,sign,.23),curl=.059+.074*math.sin(i*1.48+tier)**2,
+                    turn=(-.42,-sign*.18,1 if i%4 else -.7),degrees=163+14*(i%3)))
+            casting(rig,"Layered bronze mane","Head" if tier==0 else "Neck",locks_row,.37)
 
 
 def halberds(rig,a):
@@ -327,7 +330,7 @@ def sculpt(rig):
         [(.38,.41),(.606,.65),(.644,.69),(.590,.651),(.498,.573),(.486,.567),(.49,.573),(.352,.414),(.19,.26)]),(
         [(-.72,0,1.42),(-.82,0,1.67),(-.91,0,1.89),(-1.06,0,2.10)],
         [(.45,.49),(.48,.489),(.391,.419),(.251,.257)]),
-        BODY,"Hammered gold rim",anatomy="colossus",width=1.13,limit=10600,voxel=.018,
+        BODY,"Hammered gold rim",anatomy="colossus",width=1.13,limit=10100,voxel=.018,
         neck_blend=(1.51,2.0),leg_blend=(.94,1.52))
     head=skull(rig,a)
     horns_and_mane(rig,a)
@@ -342,14 +345,19 @@ def sculpt(rig):
               finish=FINISH,detail=1.07,depth_scale=1.12,fissure=True)
     armor(rig,a,5,"Spine",(.208,0,1.998),(.766,0,-.078),(0,.515,0),SEAL,.111,
           [KEY,[(-x,-y) for x,y in KEY],[(-.46,.53),(.44,.48)]],finish=FINISH,detail=1.11,fissure=True)
-    def burial_patina(x,y,z,nx,ny,nz):
-        groove,lip=engravings(x*.82,y*.89,z*.88,nx,ny,nz)
-        mottling=(np.sin(31*x+18*y)*np.sin(29*z-21*y)+.6*np.sin(74*x+66*y+43*z))
-        oxide=np.clip((mottling-.08)*.89,0,.67)
-        return .98*groove+.59*oxide,1.03*lip
+    def burial_key(x,y,z,nx,ny,nz):
+        groove,lip=engravings(x*.86,y*.92,z*.91,nx,ny,nz)
+        return 1.37*groove,1.19*lip
 
-    return surface_bake(a,"Taotie",((.172,.150,.123),(.419,.359,.258),(.105,.217,.17),.63,.56),
-                        [(body,burial_patina),(head,burial_patina)])
+    def facial_key(x,y,z,nx,ny,nz):
+        groove,lip=burial_key(x,y,z,nx,ny,nz)
+        return groove*.49,lip*.38
+
+    emboss(body,burial_key,.010)
+    bronze=((.223,.208,.171),(.53,.438,.293),(.065,.127,.102),.57,.64)
+    return relief_bake(a,"Taotie engraved bronze",[
+        (body,bronze,burial_key),(head,bronze,facial_key),
+    ],tile=1024)
 
 
 def animate(rig):
