@@ -1,5 +1,5 @@
 """Tianma: a Han-inspired gilt bronze horse with rising, cloud-shaped wings."""
-import math
+import numpy as np
 
 from mathutils import Vector
 
@@ -43,7 +43,7 @@ HAZE = (
 
 
 def wing_joints(sign):
-    return [(-.53,sign*.345,1.66),(.39,sign*.69,2.00),(1.25,sign*.96,2.72)]
+    return [(-.57,sign*.356,1.65),(-.29,sign*.77,2.20),(.10,sign*1.24,2.79)]
 
 
 def skeleton(root):
@@ -99,42 +99,81 @@ def equine_head(rig,a):
     return face
 
 
+def chased_feather(points, widths, sign, material):
+    """Thin lenticular bronze with a cut shaft through the face of each vane."""
+    sections = form.smooth_path(form.profile(points,[(w,.008) for w in widths]),2)
+    section = [(-1,0),(-.84,.44),(-.51,.83),(-.13,1),(0,.49),(.13,1),
+               (.51,.83),(.84,.44),(1,0),(.52,-.78),(0,-.93),(-.52,-.78)]
+    rings = []
+    for i,(point,width,depth) in enumerate(sections):
+        center = Vector(point)
+        tangent = (Vector(sections[min(i+1,len(sections)-1)][0]) -
+                   Vector(sections[max(0,i-1)][0])).normalized()
+        face = Vector((0,sign,.20))
+        across = face.cross(tangent).normalized()
+        outward = tangent.cross(across).normalized()
+        rings.append([center+across*(u*width)+outward*(v*depth) for u,v in section])
+    return form.surface("Separate bronze feather with incised rachis",rings,material)
+
+
+def wing_finish(name,base,orm,normal):
+    detail.chased_finish(name,base,orm,normal)
+    if name != "Chased wing bronze":
+        return
+    u = np.linspace(0,1,base.shape[1])
+    v = np.linspace(0,1,base.shape[0])[:,None]
+    center = np.array((.351,.264,.162))
+    seam = np.array((.14,.142,.098))
+    edge = np.array((.568,.426,.259))
+    lip = np.maximum(np.exp(-(np.minimum(u,1-u)/.060)**2),np.exp(-((u-2/3)/.055)**2))
+    cut = np.maximum(np.exp(-((u-1/3)/.041)**2),np.exp(-((u-5/6)/.042)**2))
+    root = np.clip((.29-v)*2.3,0,.62)
+    stain = np.maximum(root,.70*cut)
+    base[:] = center+(seam-center)*stain[...,None]+(edge-center)*lip[:,None]*(1-stain[...,None])
+    orm[...,1] = .55+.16*stain-.16*lip
+    normal[:] = (.5,.5,1)
+
+
 def cloud_wings(rig,a):
-    """Four thin continuous vanes per wing, with stepped trailing edges."""
-    vanes = [
-        [(-.57,.340,1.73),(-.21,.502,1.59),(.27,.674,1.62),(.75,.830,1.83),
-         (1.15,.959,2.17),(1.34,1.029,2.48),(1.28,1.014,2.68),(1.17,.999,2.74)],
-        [(-.57,.378,1.77),(-.22,.533,1.65),(.22,.703,1.72),(.67,.861,1.94),
-         (1.02,.978,2.25),(1.19,1.037,2.53),(1.14,1.025,2.68),(1.031,1.011,2.70)],
-        [(-.55,.412,1.80),(-.22,.567,1.72),(.17,.734,1.82),(.55,.876,2.04),
-         (.86,.988,2.33),(.999,1.045,2.58),(.949,1.032,2.70),(.839,1.018,2.71)],
-        [(-.53,.448,1.85),(-.22,.607,1.80),(.10,.761,1.91),(.43,.902,2.124),
-         (.70,1.004,2.409),(.827,1.056,2.647),(.773,1.046,2.75),(.676,1.031,2.754)],
-    ]
-    widths = (.061,.167,.188,.168,.134,.087,.043,.002)
+    """One structural leading spar and three offset rows of six open vanes."""
     for sign,side in form.SIDES:
-        parts = []
-        for layer,vane in enumerate(vanes):
-            points = [(x,sign*y,z) for x,y,z in vane]
-            profile = [(.014 if i<6 else .007,w*(1-.09*layer)) for i,w in enumerate(widths)]
-            material = a[("Dark wing groove","Wing copper","Wing copper","Wing gilding")[layer]]
-            stations = form.smooth_path(form.profile(points,profile),5)
-            def scallop(i,angle):
-                trailing = max(0,-sign*math.sin(angle))
-                return .32*trailing*math.sin(i*.83+layer*.66)*math.sin(math.pi*i/(len(stations)-1))
-            parts.append(form.sweep("Scalloped thin cast cloud vane",stations,material,12,
-                                    normal=(0,sign,.18),ripple=scallop))
-        wing = merge(f"Four cloud vanes {side}",parts)
+        def mirrored(points):
+            return [(x,sign*y,z) for x,y,z in points]
+        spar = mirrored([
+            (-.58,.351,1.66),(-.51,.491,1.82),(-.49,.654,2.03),(-.435,.803,2.28),
+            (-.315,.975,2.53),(-.074,1.147,2.75),(.20,1.236,2.843),(.34,1.254,2.805),
+            (.405,1.251,2.717),(.359,1.235,2.640),(.273,1.217,2.641),
+            (.240,1.206,2.705),(.282,1.209,2.742)])
+        widths = [(.072,.079),(.067,.077),(.060,.071),(.055,.064),(.051,.061),
+                  (.048,.061),(.050,.061),(.051,.057),(.047,.049),(.039,.038),
+                  (.027,.030),(.017,.018),(.003,.004)]
+        spine = form.shape("Wing leading bone and cloud volute",spar,widths,
+                           a["Wing spar bronze"],sides=12,steps=3,normal=(0,sign,.11))
+        parts = [spine]
+        front_x,front_y,front_z = zip(*spar[:7])
+        for row,(reach,width,height) in enumerate(((.43,.070,.095),(.69,.072,.030),(.95,.074,-.050))):
+            for i in range(6):
+                t = (i+.29*row)/6
+                z = 1.648+1.026*t+height
+                x = float(np.interp(z,front_z,front_x))+.13*row
+                y = abs(float(np.interp(z,front_z,front_y)))+.018+.052*row
+                length = reach*(.74+.34*t)
+                lift = .109+.094*t
+                points = mirrored([
+                    (x-.052,y-.030,z+.023),
+                    (x+length*.22,y+.011,z-.033),
+                    (x+length*.52,y+.038,z-.066+lift*.15),
+                    (x+length*.82,y+.068,z-.036+lift*.45),
+                    (x+length,y+.086,z+lift*.49),
+                    (x+length*.989,y+.089,z+lift*.84),
+                    (x+length*.897,y+.080,z+lift)])
+                parts.append(chased_feather(points,[.003,width*.71,width,width*.76,
+                                                   width*.42,width*.20,.001],
+                                            sign,a["Chased wing bronze"]))
+        wing = form.simplify(merge(f"Leading spar and eighteen feathers {side}",parts),.73)
         def weights(v):
-            tip = form.transition(.16,.81,v.x)
+            tip = form.transition(2.02,2.56,v.z)
             return {f"Wing.{side}.1":1-tip,f"Wing.{side}.2":tip}
-        # The scroll ridges share the wing's weights and flex with the vanes.
-        coils = [form.projected_scroll(wing,sign,x,z,r,.013,a["Golden lip"])
-                 for x,z,r in ((-.23,1.785,.115),(.075,1.864,.132),(.36,2.01,.128),
-                               (.62,2.186,.116),(.831,2.405,.096))]
-        coils = [coil for coil in coils if coil is not None]
-        if coils:
-            wing = merge(f"Chased copper wing {side}",[wing,*coils])
         skin(wing,rig,weights)
 
 
@@ -216,20 +255,21 @@ def sculpt(rig):
         ("Wing gilding",(.50,.375,.224),.55,.73,"metal",0),
         ("Mane base",(.391,.253,.158),.58,.71,"metal",0),
         ("Mane recess",(.258,.185,.116),.69,.57,"metal",0),
-        ("Dark wing groove",(.281,.299,.222),.61,.56,"metal",0),
-    ),customize=detail.chased_finish)
+        ("Wing spar bronze",(.452,.332,.209),.54,.70,"metal",0),
+        ("Chased wing bronze",(.324,.243,.152),.55,.69,"metal",0),
+    ),customize=wing_finish)
     body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Foundry bronze"],a["Old gilding"],horse=True,strong=1.17)
     face = equine_head(rig,a)
     detail.curled_mane(rig,a,(-1.043,2.439),reach=.78,spread=.34,horse=True)
     cloud_wings(rig,a)
     tail_tresses(rig,a)
     horse_armor(rig,a)
-    form.raised_scrolls(rig,body,a["Wing gilding"],
-        [(.67,1.51,.135),(.85,1.28,.102),(-.58,1.19,.125)],depth=.010)
-    bronze = ((.323,.243,.150),(.638,.469,.257),(.112,.195,.142),.55,.68)
+    form.raised_scrolls(rig,body,a["Foundry bronze"],
+        [(.67,1.51,.135),(.85,1.28,.102),(-.58,1.19,.125)],depth=.006)
+    bronze = ((.323,.243,.150),(.390,.293,.179),(.216,.172,.112),.57,.68)
     return a,[body,face],lambda: detail.cast_relief_bake(a,"Tianma",
         [(body,detail.cloud_relief,bronze),(face,detail.cloud_relief,bronze)])
 
 
 def animate(rig):
-    form.animate_guardian(rig,LEGS,[len(TAIL)-1],gait="gallop",wings=True,drop=.68,rise_limit=0,wing_amplitude=.55)
+    form.animate_guardian(rig,LEGS,[len(TAIL)-1],gait="gallop",wings=True,drop=.68,rise_limit=0,wing_amplitude=-.63,idle_wing=10)
