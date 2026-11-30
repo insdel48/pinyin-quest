@@ -133,26 +133,34 @@ def gate_mask(a, sign):
     return pieces
 
 
+def casting_finish(name,base,orm,normal):
+    detail.chased_finish(name,base,orm,normal)
+    if name in {"Scale bronze sandstone","Scale lip"}:
+        # Shallow scutes catch the light through their modeled lips.
+        base[:] = base.mean(axis=(0,1))*.91+base*.09
+        normal[:] = np.array((.5,.5,1.0))*.82+normal*.18
+
+
 def sculpt(rig):
     a = guardian_palette("Bi'an","sandstone",details=(
         ("Mane recess",(.279,.193,.113),.73,.18,"metal",0),
         ("Mane base",(.437,.310,.177),.64,.26,"metal",0),
         ("Mane crest",(.587,.444,.258),.53,.35,"metal",0),
         ("Mouth interior",(.077,.037,.029),.83,.03,"leather",0),
-        ("Tiger cheek stone",(.73,.562,.36),.77,.05,"sandstone",0),
-        ("Seal sandstone",(.67,.411,.173),.75,.04,"sandstone",0),
-        ("Sand seal relief",(.78,.536,.264),.72,.10,"sandstone",0),
+        ("Tiger cheek stone",(.545,.400,.242),.75,.08,"sandstone",0),
+        ("Seal sandstone",(.365,.261,.148),.61,.30,"metal",0),
+        ("Sand seal relief",(.518,.392,.225),.52,.49,"metal",0),
         ("Black bronze",(.255,.221,.174),.50,.79,"bronze",0),
-        ("Old bronze trim",(.54,.389,.191),.45,.71,"metal",0),
+        ("Old bronze trim",(.454,.349,.201),.48,.64,"metal",0),
         ("Iron black",(.147,.100,.073),.70,.35,"bronze",0),
         ("Scale bronze sandstone",(.411,.288,.151),.70,.16,"sandstone",0),
         ("Scale lip",(.512,.373,.191),.65,.20,"sandstone",0),
         ("Stone fang",(.81,.70,.52),.53,.05,"sandstone",0),
-    ),customize=detail.chased_finish)
-    body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Body"],a["Black bronze"],strong=1.49)
+    ),customize=casting_finish)
+    body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Body"],a["Black bronze"],strong=1.62)
     face = form.feline(rig,a,(-1.25,0,1.997),(1.16,1.22,1.04),"Body","Tiger cheek stone",
                        "Iron black","Stone fang",ear_height=.087,gape=.066)
-    detail.curled_mane(rig,a,(-1.23,2.28),reach=.78,spread=.53)
+    detail.curled_mane(rig,a,(-1.23,2.28),reach=.84,spread=.54,flowing_crown=True)
     detail.scale_relief(rig,body,a)
     tail = form.tail_skin(rig,0,TAIL,TAIL_SIZE,a["Body"],facets=.04)
     spine_blades(rig,a)
@@ -170,9 +178,9 @@ def sculpt(rig):
         shield(rig,a,"Forged tiger mask "+side,"Front."+side,(-.73,sign*.585,1.50),
                (-sign*.216,-.106,0),(-.039,-sign*.073,.219),DOME,.097,"mask",
                gate_mask(a,sign),finish=MASK,detail=.76,depth_scale=.82)
-    return a,[body,face,tail],lambda: detail.inlaid_bake(a,"Bi'an",
-        [(body,dragon_marks,None),(face,form.tiger_face,None),(tail,tail_marks,None)],
-        ((.372,.260,.145),(.626,.465,.258),(.150,.104,.061),.73,.13))
+    stone = ((.335,.246,.150),(.528,.407,.262),(.109,.081,.048),.72,.18)
+    return a,[body,face,tail],lambda: detail.cast_relief_bake(a,"Bi'an",
+        [(body,dragon_marks,stone),(face,form.tiger_face,stone),(tail,tail_marks,stone)])
 
 
 def animate(rig):
