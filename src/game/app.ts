@@ -555,13 +555,14 @@ export class Game {
     this.world.setMonster(null);
     const card = h("div", "panel center-card", `<h2>${title}</h2>${art}<p>${ask}</p>`);
     const hear = h("button", "btn small", `${ICON.speaker}<span>再听一遍</span>`);
-    hear.addEventListener("click", () => void say(voice));
+    let auto = true; // 孩子自己点了“再听一遍”或已经作答，还没开始的自动朗读就不再念
+    hear.addEventListener("click", () => { auto = false; void say(voice); });
     const row = h("div", "row");
     let answered = false;
     for (const o of options) {
       const b = h("button", "btn opt", o);
       b.addEventListener("click", async () => {
-        if (answered) return; answered = true;
+        if (answered) return; answered = true; auto = false;
         const ok = o === answer;
         b.classList.add(ok ? "right" : "wrong");
         if (!ok) shake(b);
@@ -577,7 +578,7 @@ export class Game {
     const cont = h("button", "btn primary", `${ICON.play}<span>继续</span>`); cont.style.visibility = "hidden"; this.once(cont, () => this.map());
     card.append(hear, row, cont);
     this.show(`quiz:${voice}`, card);
-    void (async () => { if (intro) { await wait(300); await say(intro); } await wait(300); await say(voice); })();
+    void (async () => { if (intro) { await wait(300); if (auto) await say(intro); } await wait(300); if (auto) await say(voice); })();
   }
 
   // ---------- 小游戏：左右配对 ----------
