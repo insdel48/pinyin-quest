@@ -1,0 +1,9 @@
+{
+  "sockets": {"Core": ["Chest", [-0.86, 0, 1.0]], "Mouth": ["Jaw", [-1.66, 0, 1.31]]},
+  "armor": ["Spine", "Spine", "Spine"],
+  "feet": ["FrontPaw.L", "FrontPaw.R", "HindPaw.L", "HindPaw.R"],
+  "lift": {"Attack": ["FrontPaw.L"]},
+  "yaw": 41,
+  "distance": 7.5,
+  "attack": {"bone": "FrontPaw.L", "axis": 0, "direction": -1, "min": 0.16}
+}

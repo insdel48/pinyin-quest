@@ -59,6 +59,8 @@ export class Battle {
   private slots: (string | null)[] = [];
   private cards: Card[] = [];
   private distance = 2; private total = 2;
+  private hits = 0; private totalHits = 1; // 打碎神兽护甲的进度
+  private combo = 0; private comboEl = h("div", "combo"); // 连着拼对几个音，3 个起每一下都是重击
   private phase: Phase = "intro";
   private failed = false; private assisted = false; private wrongCalled = false;
   private teaching = false;
@@ -72,7 +74,8 @@ export class Battle {
     // 跳过了新手关的孩子，第一道题还是给最基本的手指提示
     this.tutorial = !g.tips.tutorial && g.profile.runsCompleted === 0 && Object.keys(g.profile.items).length < 2;
     this.strip.append(this.stripInner);
-    this.root.append(this.strip, this.seals, this.bossHp, this.weakTag, this.slotsEl, this.hand, this.bubble);
+    this.root.append(this.strip, this.seals, this.bossHp, this.weakTag, this.slotsEl, this.hand, this.comboEl, this.bubble);
+    this.comboEl.hidden = true;
     this.bossHp.innerHTML = "<i></i>";
     this.bossHp.hidden = true;
     this.bubble.addEventListener("click", () => this.replay());
@@ -94,6 +97,7 @@ export class Battle {
       this.bossHpMax = this.bossHpNow = this.bossQueue.length;
       this.monsters = [this.story.kind];
       this.bossHp.hidden = this.bossHpMax < 2; this.updateBossHp();
+      this.totalHits = this.story.questions.reduce((n, q) => n + q.syls.length, 0);
     } else if (this.kind === "boss") {
       this.bossQueue = bossQuestions(run, this.g.items, profile, this.g.rng).map(b => ({ q: itemQuestion(b.item), weak: b.weak }));
       this.bossHpMax = this.bossHpNow = this.bossQueue.length;
@@ -128,12 +132,30 @@ export class Battle {
       this.g.world.cheer();
       return this.finish();
     }
+    if (this.story && this.kind === "boss" && this.bossQueue.length === 0 && this.bossHpMax > 1) {
+      // 大怪最后一句：它蓄力要反击，一口气拼对就能挡住
+      this.counterTry = true;
+      this.g.world.bossCharge();
+      const c = h("div", "counter", "<span>镇守神兽要反击了！一口气拼对，挡住它！</span>");
+      this.root.append(c); setTimeout(() => c.remove(), 2700);
+      await wait(1600);
+    }
     await this.beginItem(q.q, q.weak);
+  }
+  private counterTry = false;
+
+  private setCombo(n: number) {
+    this.combo = n;
+    this.comboEl.hidden = n < 2;
+    if (n < 2) return;
+    this.comboEl.innerHTML = `<small>连击</small>×${n}`;
+    this.comboEl.classList.remove("bump"); void this.comboEl.offsetWidth; this.comboEl.classList.add("bump");
   }
 
   private targetEls: HTMLElement[] = [];
   private async beginItem(item: Question, weak: boolean) {
     this.q = item; this.weak = weak;
+    if (!this.story) { this.hits = 0; this.totalHits = item.syls.length; } // 闯关模式一只怪一道题；首领按每道题重新算
     this.syls = item.syls; this.si = 0;
     this.failed = this.assisted = this.wrongCalled = false;
     this.weakTag.innerHTML = weak ? "<span>大招题！打中掉两格血</span>" : "";
@@ -328,6 +350,7 @@ export class Battle {
     chosen.forEach((p, i) => { st[i] = p === syl.parts[i] ? "ok" : "bad"; });
     this.renderSlots(st);
     sfx("nope");
+    this.setCombo(0);
     this.g.world.attack(false, () => sfx("miss"));
     if (spelled && spelled !== syl.written) {
       this.echo(spelled, true);
@@ -402,6 +425,7 @@ export class Battle {
     // 声调错了：读出这个调，再读一遍正确的
     this.phase = "busy";
     const spelled = compose(syl.parts, tone);
+    this.setCombo(0);
     this.g.world.attack(false, () => sfx("miss"));
     if (spelled) {
       this.echo(spelled, true);
@@ -489,13 +513,15 @@ export class Battle {
     const syl = this.syls[this.si];
     // 一个音打一下；整题最后一个音出大招（冲上去连打再挑飞）
     const last = this.si === this.syls.length - 1;
+    this.setCombo(this.combo + 1);
     await new Promise<void>(res => this.g.world.attack(true, () => {
       sfx("seal");
       this.seals.children[this.si]?.classList.add("broken");
       const p = this.targetEls[this.si]?.querySelector(".p");
       if (p) { p.classList.remove("hide"); p.textContent = syl.written; p.classList.add("reveal"); }
       res();
-    }, last && (!this.queued || this.bossHpNow <= (this.weak && !this.failed && !this.assisted ? 2 : 1)) ? "finisher" : last ? "heavy" : "light", syl.written));
+      this.hits++; this.g.world.setDamage(this.hits / this.totalHits);
+    }, last && (!this.queued || this.bossHpNow <= (this.weak && !this.failed && !this.assisted ? 2 : 1)) ? "finisher" : last || this.combo >= 3 ? "heavy" : "light", syl.written, this.q.chars[this.q.targets[this.si]] ?? ""));
     void this.sayCurrent();
     await wait(1000);
     this.si++;
@@ -514,6 +540,7 @@ export class Battle {
       this.g.hud.update(false, r.hintGained);
     }
     this.g.save();
+    if (this.counterTry && result === "correct") this.g.toast("完美反击！");
     if (this.multi) { await wait(300); await say(this.q.voice); }
     await wait(400);
     if (this.queued) {
@@ -567,7 +594,7 @@ export class Battle {
     const syl = this.syls[this.si];
     const last = syl.parts[syl.parts.length - 1];
     const mouth = h("div", "mouth", mouthSvg(syl.kind === "whole" ? syl.base.replace(/^(zh|ch|sh|[rzcsyw])/, "") : last));
-    mouth.style.left = "598px"; mouth.style.top = "206px"; // 注音条和拼音格之间
+    mouth.style.left = "598px"; mouth.style.top = "400px"; // 拼音格上方
     this.root.append(mouth); this.extras.push(mouth);
     const inSpell = () => this.phase === "spell";
     for (let i = 0; i < syl.parts.length; i++) {
@@ -601,7 +628,7 @@ export class Battle {
     for (let n = 0; n < 6 && this.demoEl; n++) {
       f.style.transition = "none"; f.style.transform = "translate(620px, 700px)";
       await wait(60);
-      f.style.transition = "transform 1s ease-in-out"; f.style.transform = "translate(560px, 380px)";
+      f.style.transition = "transform 1s ease-in-out"; f.style.transform = "translate(560px, 560px)";
       await wait(1600);
     }
     this.hideDemo();
@@ -616,7 +643,7 @@ export class Battle {
     const bubX = Math.min(1100, Math.max(560, bx - 280)); // 气泡跟着怪物在它左边，高度固定在拼音格上方
     this.bubble.style.transform = `translate(${bubX}px, 196px)`;
     const [sx, sy] = w.foeTopAnchor();
-    const top = Math.max(150, sy + 4);
+    const top = Math.max(this.strip.offsetTop + this.stripInner.offsetHeight + 30, sy + 4); // 高大的神兽头顶会碰到句子条，血条一律放在句子条下面
     this.seals.style.transform = `translate(${sx - this.seals.offsetWidth / 2}px, ${top}px)`;
     this.bossHp.style.transform = `translate(${sx - 110}px, ${top - 22}px)`;
     this.weakTag.style.transform = `translate(${sx - 120}px, ${top + 34}px)`;
