@@ -267,9 +267,17 @@ export class Battle {
    * “拿起来”的那一下用独立的位移叠在上面再收回，不会挡住跟手；靠近哪一格，哪一格先亮。
    * 松手放进最近的格子，离得远就飞回原位。换手牌、离开拼卡、战斗结束时由 endDrag 统一收掉。
    */
-  private drag: { c: Card; id: number; x: number; y: number; moved: boolean; ghost: HTMLDivElement | null; near: number | null; centers: Pt[] } | null = null;
-  /** 格子变了（另一根手指取走了长字母，整排重新居中）：拖着的命中位置跟着更新 */
-  private remeasureDrag() { const d = this.drag; if (d?.ghost) d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); }
+  private drag: { c: Card; id: number; x: number; y: number; moved: boolean; ghost: HTMLDivElement | null; near: number | null; centers: Pt[]; at: Pt } | null = null;
+  /** 拖着的卡片（舞台坐标，卡片中心）离哪一格最近，就让哪一格亮 */
+  private dragHover() {
+    const d = this.drag;
+    if (!d) return;
+    let best: number | null = null, bd = 110;
+    d.centers.forEach((q, i) => { const dd = Math.hypot(d.at.x - q.x, d.at.y - q.y); if (dd < bd) { bd = dd; best = i; } });
+    if (best !== d.near) { if (d.near !== null) this.row.hover(d.near, false); d.near = best; if (best !== null) this.row.hover(best, true); }
+  }
+  /** 格子变了（另一根手指取走了长字母，整排重新居中）：拖着的命中位置和高亮马上跟着更新 */
+  private remeasureDrag() { const d = this.drag; if (!d?.ghost) return; d.centers = this.syls[this.si].parts.map((_, i) => this.row.center(i, this.toStage)); this.dragHover(); }
   private endDrag(): HTMLDivElement | null {
     const d = this.drag;
     if (!d) return null;
@@ -284,7 +292,7 @@ export class Battle {
     const mine = (e: PointerEvent) => this.drag?.c === c && this.drag.id === e.pointerId ? this.drag : null;
     c.el.addEventListener("pointerdown", e => {
       if (this.phase !== "spell" || c.used || c.gone || this.drag) return;
-      this.drag = { c, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, ghost: null, near: null, centers: [] };
+      this.drag = { c, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, ghost: null, near: null, centers: [], at: { x: 0, y: 0 } };
       try { c.el.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ }
     });
     c.el.addEventListener("pointermove", e => {
@@ -307,9 +315,7 @@ export class Battle {
       if (!d.ghost) return;
       d.ghost.style.transform = at(e.clientX, e.clientY);
       const p = this.toStage(e); p.y -= 92;
-      let best: number | null = null, bd = 110;
-      d.centers.forEach((q, i) => { const dd = Math.hypot(p.x - q.x, p.y - q.y); if (dd < bd) { bd = dd; best = i; } });
-      if (best !== d.near) { if (d.near !== null) this.row.hover(d.near, false); d.near = best; if (best !== null) this.row.hover(best, true); }
+      d.at = p; this.dragHover();
     });
     c.el.addEventListener("pointerup", e => {
       const d = mine(e);
@@ -595,6 +601,7 @@ export class Battle {
     const last = this.si === this.syls.length - 1;
     this.setCombo(this.combo + 1);
     await new Promise<void>(res => this.g.world.attack(true, () => {
+      if (!this.alive) { res(); return; } // 已经离开这场战斗：不再动新画面和新神兽
       sfx("seal");
       this.seals.children[this.si]?.classList.add("broken");
       const p = this.targetEls[this.si]?.querySelector(".p");

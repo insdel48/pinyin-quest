@@ -224,6 +224,7 @@ export class World {
   setScene(id: SceneId) {
     if (!SCENE_IDS.includes(id)) id = "c1";
     this.sceneId = id;
+    this.bgWant = null; // 新的选择让之前排着队的远景作废（这一张已经加载好的话下面会重新排上）
     const show = (t: THREE.Texture) => { if (this.sceneId === id) this.crossfadeBg(t); };
     const t = bgTex.get(id);
     if (t) show(t);
@@ -248,7 +249,7 @@ export class World {
       if (me !== this.bgFade) return;
       a.map = t; a.needsUpdate = true; this.bgNext.visible = false; b.opacity = 0;
       const next = this.bgWant; this.bgWant = null;
-      if (next && next !== t) this.crossfadeBg(next);
+      if (next && next !== t && next === bgTex.get(this.sceneId)) this.crossfadeBg(next);
     });
   }
 
@@ -398,6 +399,7 @@ export class World {
     const lead = (this.heroActor?.duration("Cast") ?? 0.7) * 0.5;
     this.glowPulse(0.9);
     this.anim(lead * 1000, () => {}, () => {
+      if (ep !== this.foeEpoch) { onLand(); return; } // 抬手期间换了场：不再发出去
       sfx("whoosh");
       const A = this.muzzle();
       const B = hit ? this.foeCore().add(V(-0.2, 0, 0.6)) : V(this.foeX - 1.6, 0.3, 1.2);
@@ -446,14 +448,19 @@ export class World {
   private async finisher(onLand: () => void, label: string, ch: string) {
     // 往前踏一步、护腕举在胸前蓄力：金光往护腕里收
     const step = 0.6, ep = this.foeEpoch;
+    // 蓄力途中换了场（跳过新手关、离开战斗）：收招回原位，不再放出来
+    const gone = () => { if (ep === this.foeEpoch) return false; this.charge = 0; this.heroActor?.loop("Idle", 0.2); this.anim(300, k => { this.heroDX *= 1 - k; }); onLand(); return true; };
     this.heroActor?.loop("Charge", 0.15);
     sfx("whoosh");
     await new Promise<void>(r => this.anim(200, k => { this.heroDX = step * (1 - (1 - k) ** 3); }, r));
+    if (gone()) return;
     await new Promise<void>(r => this.anim(650, k => {
+      if (ep !== this.foeEpoch) return;
       this.charge = k; this.zoom = Math.max(this.zoom, 0.05 * k);
       const A = this.muzzle();
       if (rnd() < 0.9) { const d = V(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize().multiplyScalar(1.2); this.emit(A.clone().add(d), d.multiplyScalar(-2.2), 0.45, 0.1 + rnd() * 0.08, GOLD, 0, 0); }
     }, r));
+    if (gone()) return;
     // 放出巨大的金字
     this.heroActor?.play("Cast", 0.05);
     this.charge = 0;
