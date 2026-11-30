@@ -2,15 +2,17 @@
 import math
 
 import numpy as np
+
 from mathutils import Vector
 
 from common import cord, mesh_object, rounded, sphere
 from form import spiral_relief
-from kit import SHOULDER, armor, guardian_rig, leg_names, rotation
-from materials import FAMILIES, guardian_palette
-from sculpt_bake import bake_sculpt
-from beasts.forms_ch3 import (SIDES, WAVES, animal_head, animate_guardian, articulated_body,
-                              blade, loft, mount, staggered_marks)
+from kit import SHOULDER, armor, guardian_rig, leg_names, rotation, violet_eye
+from materials import guardian_palette
+from beasts.c3_cast import DARK_BRONZE, bake_cast, cloud_incisions, scale_incisions
+from beasts.c3_metalwork import LOCK_METAL, crowned_mane, lock, lock_finish
+from beasts.forms_ch3 import (SIDES, WAVES, animate_guardian, articulated_body,
+                              blade, loft, mount)
 
 STUDIO_SIZE=2.56
 CAMERAS=[("concept",(.04,0,1.23),-.68,.080,3.62),
@@ -25,6 +27,11 @@ CHAINS=[(leg_names(label),points) for label,points in LEGS.items()]
 HAZE=(("Shell",(.17,.23,1.69),(.20,.28,1.94),(.30,.22,2.13),.12),
       ("Chest",(-.76,.24,1.27),(-.81,.43,1.54),(-.68,.51,1.63),.09))
 DETAILS=(
+    LOCK_METAL,
+    ("Dark cast dragon face",(.233,.267,.235),.57,.54,"metal",0),
+    ("Chased brow bronze",(.332,.353,.286),.49,.52,"metal",0),
+    ("Dark dragon mouth",(.064,.049,.046),.78,.10,"metal",0),
+    ("Antique ivory bronze",(.62,.46,.268),.46,.43,"metal",0),
     ("Basalt",(.122,.140,.156),.83,.025,"granite",0),
     ("Basalt facets",(.191,.205,.213),.79,.025,"granite",0),
     ("Shell seam",(.070,.084,.092),.82,.02,"granite",0),
@@ -42,8 +49,8 @@ def skeleton(root):
         ("Spine",(.68,0,.91),(-.04,0,.99),"Master"),
         ("Chest",(-.28,0,.94),(-.70,0,1.19),"Spine"),
         ("Neck",(-.73,0,1.08),(-.97,0,1.62),"Chest"),
-        ("Head",(-.93,0,1.60),(-1.46,0,1.61),"Neck"),
-        ("Jaw",(-1.00,0,1.50),(-1.53,0,1.40),"Head"),
+        ("Head",(-.94,0,1.67),(-1.69,0,1.69),"Neck"),
+        ("Jaw",(-.99,0,1.60),(-1.66,0,1.42),"Head"),
         ("Shell",(.23,0,1.17),(.23,0,1.57),"Spine"),
         ("Tail",(.98,0,.78),(1.58,.04,1.08),"Spine"),
     ]
@@ -100,7 +107,7 @@ def carapace(rig,a):
     all_pieces.append(loft("Deep seam bed under overlapping scutes",[(.18,0,.80),(.18,0,.91),(.18,0,1.17),
                        (.18,0,1.41),(.18,0,1.56)],[(.81,.53),(1.014,.626),(.93,.55),(.73,.42),(.33,.20)],
                        a["Shell seam"],normal=(1,0,0),sides=44))
-    mount(rig,"Shell","Domed carapace, scutes and flared margin",all_pieces,.255)
+    mount(rig,"Shell","Domed carapace, scutes and flared margin",all_pieces,.235)
 
 
 def stele(rig,a):
@@ -209,32 +216,99 @@ def bodywork(rig,a):
     return body,neck
 
 
-def stone_grooves(x,y,z,nx,ny,nz):
-    grooves,raised=staggered_marks(x,y,z,nx,ny,nz,pitch=.225,step=.145)
-    phase=np.sin(15*x+6*z+2*np.sin(7*y))
-    cracks=np.clip(1-np.abs(phase+.15*np.sin(24*z))*8,0,1)
-    mask=np.clip((np.cos(9*z+11*y)-.50)*4,0,1)
-    return grooves*.91+cracks*mask*.47,raised*1.17
+def dragon_head(rig,a):
+    face="Dark cast dragon face"
+    crest="Chased brow bronze"
+    dark="Dark dragon mouth"
+    gilt="Rubbed bronze lock"
+    tusk="Antique ivory bronze"
+    skull=loft("Long Baxia muzzle and vaulted brow",
+        [(-1.734,0,1.658),(-1.676,0,1.708),(-1.533,0,1.711),
+         (-1.355,0,1.750),(-1.164,0,1.807),(-.973,0,1.796),(-.721,0,1.735)],
+        [(.117,.080),(.161,.111),(.171,.099),(.206,.137),(.245,.185),(.243,.186),(.126,.113)],
+        a[face],sides=32,steps=4)
+    mount(rig,"Head","Long sculpted bronze dragon head",[skull])
+    jaws=[loft("Hinged long dragon jaw",
+        [(-1.65,0,1.391),(-1.552,0,1.375),(-1.367,0,1.397),(-1.18,0,1.471),(-.96,0,1.563)],
+        [(.096,.057),(.134,.073),(.164,.077),(.187,.093),(.144,.103)],
+        a[face],sides=24,steps=4),
+        sphere("Deep dark inside of the open jaw",(-1.34,0,1.478),(.325,.127,.038),a[dark],18,10)]
+    upper=[]
+    horns=[]
+    for sign,side in SIDES:
+        n=(0,sign,.24)
+        upper.append(sphere("Rounded nasal boss",(-1.667,sign*.120,1.746),
+                            (.110,.072,.056),a[crest],18,11))
+        upper.append(sphere("Deep nostril",(-1.722,sign*.161,1.759),
+                            (.046,.031,.023),a[dark],15,9))
+        violet_eye(rig,a,(-1.282,sign*.226,1.852),sign,"Head",crest,dark,size=1.15)
+        upper+=blade("Overhanging worked dragon eyebrow",
+            [(-1.466,sign*.117,1.814),(-1.405,sign*.185,1.868),(-1.279,sign*.226,1.910),
+             (-1.155,sign*.232,1.927),(-1.070,sign*.208,1.974)],
+            [(.005,.010),(.026,.039),(.033,.051),(.028,.037),(.002,.003)],a,crest,gilt,n)
+        upper+=blade("Reverse curl of the upper lip",
+            [(-1.722,sign*.105,1.613),(-1.617,sign*.167,1.602),(-1.485,sign*.185,1.647),
+             (-1.307,sign*.203,1.634),(-1.118,sign*.224,1.604),(-1.017,sign*.220,1.676)],
+            [(.005,.009),(.022,.030),(.025,.034),(.026,.036),(.015,.024),(.002,.003)],a,face,crest,n)
+        horns+=blade("Swept horn curling back across the mane",
+            [(-1.137,sign*.145,1.931),(-1.079,sign*.186,2.073),(-.929,sign*.209,2.186),
+             (-.751,sign*.226,2.257),(-.652,sign*.236,2.369),(-.657,sign*.235,2.452)],
+             [(.063,.078),(.071,.071),(.054,.058),(.036,.043),(.021,.026),(.001,.002)],
+             a,"Blackened horn",gilt,n)
+        for i in range(5):
+            x=-1.601+i*.101
+            y=sign*(.125+i*.012)
+            z=1.628+.013*i
+            height=.115 if i in (0,3) else .072
+            upper.append(loft("Curved visible upper dragon tooth",
+                [(x,y,z),(x-.015,y*1.07,z-height*.49),(x+.023,y*1.03,z-height)],
+                [(.024,.022),(.015,.014),(.0014,.0014)],a[tusk],normal=n,sides=8))
+            if i<4:
+                jaws.append(loft("Lower dragon tooth",
+                    [(x+.040,y*.92,1.430+.020*i),(x+.038,y*.99,1.472+.020*i),
+                     (x+.008,y,1.501+.020*i)],[(.019,.020),(.012,.013),(.001,.001)],
+                    a[tusk],normal=n,sides=7))
+        upper.append(lock("Low curling dragon whisker",
+            [(-1.671,sign*.142,1.666),(-1.634,sign*.208,1.619),(-1.523,sign*.226,1.545),
+             (-1.368,sign*.258,1.538),(-1.252,sign*.277,1.543),(-1.192,sign*.267,1.593),
+             (-1.231,sign*.259,1.634)],.022,a,n))
+        for i in range(3):
+            x=-1.607+.115*i
+            y=sign*(.077+.066*i)
+            z=1.375+.045*i
+            jaws.append(lock("Pendant returning dragon beard",
+                [(x,y,z),(x+.010,y+sign*.042,z-.067),(x+.042,y+sign*.058,z-.126),
+                 (x+.088,y+sign*.073,z-.192),(x+.146,y+sign*.081,z-.204),
+                 (x+.188,y+sign*.087,z-.183),(x+.190,y+sign*.079,z-.156)],
+                 .044-.007*i,a,n))
+    mount(rig,"Head","Brow crests, long lips, teeth and whiskers",upper,.77)
+    mount(rig,"Head","Twin backward curving dragon horns",horns,.92)
+    mount(rig,"Jaw","Separate open dragon jaw and pendant beard",jaws,.70)
+    crowned_mane(rig,a,(-.984,0,1.740),(.81,1.04,.94),
+                 reach=.51,width=.062,rows=(10,7),ratio=.46)
+    return skull
 
 
-def bake_basalt(a,body,neck,head):
-    FAMILIES["baxia basalt"]=((.114,.131,.147),(.385,.376,.337),(.040,.054,.068),.82,.025)
-    try:
-        bake_sculpt(a,"Basalt with mineral fissures",
-            [(body,"baxia basalt",stone_grooves),(neck,"baxia basalt",stone_grooves),
-             (head,"baxia basalt",None)],tile=644)
-    finally:
-        del FAMILIES["baxia basalt"]
+def baxia_atlas(label,base,orm,normal):
+    lock_finish(label,base,orm,normal)
+    if label==LOCK_METAL[0]:
+        base[:]=base*np.array((.62,.73,.84))
+        orm[:,:,1]=np.clip(orm[:,:,1]+.12,0,1)
+
+
+def face_scales(x,y,z,nx,ny,nz):
+    return scale_incisions(x,y,z,nx,ny,nz,pitch=.109,depth=.62)
 
 
 def sculpt(rig):
-    a=guardian_palette("Baxia","granite",size=1024,details=DETAILS)
+    a=guardian_palette("Baxia","granite",size=1024,details=DETAILS,customize=baxia_atlas)
     body,neck=bodywork(rig,a)
-    head=animal_head(rig,a,(-.967,0,1.718),(.83,1.05,.93),"turtle","Basalt",
-                     "Basalt facets","Blackened horn","Basalt facets",ruff=1.07)
+    skull=dragon_head(rig,a)
     carapace(rig,a)
     stele(rig,a)
-    return a,[body,neck,head],lambda:bake_basalt(a,body,neck,head)
+    castings=[(body,DARK_BRONZE,cloud_incisions),(neck,DARK_BRONZE,scale_incisions),
+              (skull,((.181,.245,.208),(.442,.391,.293),(.075,.131,.103),.61,.51),face_scales)]
+    return a,[obj for obj,_,_ in castings],lambda:bake_cast(a,"Baxia",castings)
 
 
 def animate(rig):
