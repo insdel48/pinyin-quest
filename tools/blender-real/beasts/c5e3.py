@@ -10,9 +10,9 @@ from mathutils import Vector
 from common import cord, merge, skin, smooth_path, sphere, surface
 from form import spiral_relief
 from kit import SHOULDER, armor, joint_chain, violet_eye, rotation
-from beasts.forms_ch5 import (animate_quadruped, casting, loft, paired_legs, palette,
+from beasts.forms_ch5 import (animate_quadruped, casting, cloud_relief, emboss, loft, paired_legs, palette,
                               mineral_engraving, quadruped, scale_engraving, stance_body,
-                              surface_bake, swatch, tapered)
+                              relief_bake, swatch, tapered)
 
 STUDIO_SIZE=2.45
 CAMERAS=[("concept",(-.08,0,1.235),-.52,.125,3.60)]
@@ -181,7 +181,8 @@ def serpent(rig,a):
         row=[]
         for j in range(sides):
             angle=math.tau*j/sides
-            grain=1+.014*math.cos(9*angle+.5*i)
+            # Stagger the high points of adjacent rows around the tube.
+            grain=1+.013*math.cos(7*angle+math.pi*(i%2))*math.cos(math.pi*i/2)**2
             row.append(p+grain*(w*math.cos(angle)*up+d*math.sin(angle)*across))
         rings.append(row)
     body=surface("Deforming continuous bronze serpent",rings,bronze)
@@ -204,14 +205,18 @@ def serpent(rig,a):
         return {SNAKE_NAMES[first]:1-mix,SNAKE_NAMES[second]:mix}
     skin(body,rig,weights)
     pieces=[]
-    for start in range(5,len(path)-6,7):
-        # Squared archaic-key casts, laid on the exposed flank of the coil.
-        for sign in (-1,1):
-            scroll=[]
-            for j,angle in ((0,.55),(0,1.34),(4,1.34),(4,.68),(2,.68),(2,1.03),(3,1.03)):
-                p,w,d,normal,across=tangents[start+j]
-                scroll.append(p+normal*(w+.014)*math.cos(angle)+across*sign*(d+.014)*math.sin(angle))
-            pieces.append(cord("Archaic bronze key seal along the snake",scroll,.011,a["Burnished edges"],6))
+    for start in range(12,len(path)-6,17):
+        def point(j,angle):
+            p,w,d,normal,across=tangents[start+j]
+            return p+normal*(w+.011)*math.cos(angle)+across*(d+.011)*math.sin(angle)
+        # The two raised edges and repeated angular scrolls form a single gilt ferrule.
+        for j in (0,3):
+            rail=[point(j,math.tau*k/20) for k in range(21)]
+            pieces.append(cord("Gilt edge of a serpent collar",rail,.007,a["Gold in basalt"],5))
+        for j in range(7):
+            angle=j*math.tau/7
+            scroll=[point(k,angle+t) for k,t in ((0,.04),(2,.04),(2,.69),(1,.69),(1,.30))]
+            pieces.append(cord("Square-key inlay around the collar",scroll,.008,a["Burnished edges"],5))
     skin(merge("Serpent inlay follows the entire curve",pieces),rig,weights)
     x,y,z=SNAKE[-1]
     face=loft("Triangular serpent skull and flattened snout",
@@ -244,7 +249,7 @@ def serpent(rig,a):
 def sculpt(rig):
     a=palette("Xuanwu obsidian and bronze",DETAILS,{
         STONE:("obsidian",4,3),"Glassy shell":("obsidian",3,2),"Shell facet dusk":("obsidian",2,3),
-        "Oxidized serpent scales":("scale",14,61),"Blue obsidian plate":("obsidian",2,2)},size=1792)
+        "Oxidized serpent scales":("serpent",16,63),"Blue obsidian plate":("obsidian",2,2)},size=1792)
     body,head=tortoise(rig,a)
     carapace=shell(rig,a)
     serpent(rig,a)
@@ -257,11 +262,10 @@ def sculpt(rig):
     for index,sign,side in ((2,1,"L"),(3,-1,"R")):
         armor(rig,a,index,"Front."+side,(-.844,sign*.732,1.018),(-sign*.364,0,0),
               (.06,-sign*.16,.277),SHOULDER,.133,stars,finish=FINISH,detail=.81,fissure=True)
-    def stone_scales(x,y,z,nx,ny,nz):
-        fissures,lip=mineral_engraving(x,y,z,nx,ny,nz)
-        grooves,edges=scale_engraving(x,y,z,nx,ny,nz,size=.115,strength=.77)
-        blend=np.clip((1.19-z)*2.2,0,1)
-        return .74*fissures+grooves*blend,.58*lip+edges*blend
+    def turtle_casting(x,y,z,nx,ny,nz):
+        grooves,edges=scale_engraving(x,y,z,nx,ny,nz,size=.103,strength=.62)
+        scroll,rim=cloud_relief(x,y,z,nx,ny,nz)
+        return np.maximum(grooves,.93*scroll),np.maximum(edges,.89*rim)
 
     def skull_engraving(x,y,z,nx,ny,nz):
         grooves,edges=scale_engraving(x,y,z,nx,ny,nz,size=.064,strength=.75)
@@ -283,10 +287,12 @@ def sculpt(rig):
         groove,lip=mineral_engraving(x,y,z,nx,ny,nz)
         return .70*groove+.62*np.exp(-(distance/.073)**2),lip+.91*np.exp(-((distance-.095)/.042)**2)
 
-    shell_family=((.073,.073,.115),(.329,.304,.393),(.045,.038,.065),.39,.19)
-    return surface_bake(a,"Xuanwu",((.144,.136,.148),(.327,.297,.244),(.074,.060,.09),.49,.21),
-                        [(body,stone_scales),(head,skull_engraving),(carapace,shell_engraving)],
-                        tile=768,overrides={carapace:shell_family})
+    bronze=((.214,.201,.158),(.47,.407,.266),(.078,.140,.104),.53,.56)
+    obsidian=((.083,.077,.112),(.298,.275,.351),(.048,.040,.067),.39,.19)
+    emboss(body,turtle_casting,.007)
+    return relief_bake(a,"Xuanwu cast relief",[
+        (body,bronze,turtle_casting),(head,bronze,skull_engraving),(carapace,obsidian,shell_engraving),
+    ])
 
 
 def animate(rig):

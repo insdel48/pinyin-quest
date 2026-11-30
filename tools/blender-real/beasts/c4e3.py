@@ -1,7 +1,9 @@
 """Tianma: a Han-inspired gilt bronze horse with rising, cloud-shaped wings."""
+import math
+
 from mathutils import Vector
 
-from common import bone_parent, sphere
+from common import bone_parent, merge, skin, sphere
 from form import fluted_ribbon, spiral_relief
 from kit import DOME, armor, joint_chain, profile, violet_eye
 from materials import guardian_palette
@@ -41,10 +43,7 @@ HAZE = (
 
 
 def wing_joints(sign):
-    rear = .16 if sign == 1 else 0
-    high = .10 if sign == 1 else 0
-    return [(-.57,sign*.261,1.69+high),(.24+rear,sign*.59,2.10+high),
-            (1.40+rear,sign*.89,2.76+high)]
+    return [(-.53,sign*.345,1.66),(.39,sign*.69,2.00),(1.25,sign*.96,2.72)]
 
 
 def skeleton(root):
@@ -101,42 +100,42 @@ def equine_head(rig,a):
 
 
 def cloud_wings(rig,a):
-    """Four overlapping rows with the long flight feathers exposed below the coverts."""
-    rows = ((11,.58,.099,-.12),(10,.43,.088,-.006),(9,.33,.078,.095),(7,.24,.067,.165))
+    """Four thin continuous vanes per wing, with stepped trailing edges."""
+    vanes = [
+        [(-.57,.340,1.73),(-.21,.502,1.59),(.27,.674,1.62),(.75,.830,1.83),
+         (1.15,.959,2.17),(1.34,1.029,2.48),(1.28,1.014,2.68),(1.17,.999,2.74)],
+        [(-.57,.378,1.77),(-.22,.533,1.65),(.22,.703,1.72),(.67,.861,1.94),
+         (1.02,.978,2.25),(1.19,1.037,2.53),(1.14,1.025,2.68),(1.031,1.011,2.70)],
+        [(-.55,.412,1.80),(-.22,.567,1.72),(.17,.734,1.82),(.55,.876,2.04),
+         (.86,.988,2.33),(.999,1.045,2.58),(.949,1.032,2.70),(.839,1.018,2.71)],
+        [(-.53,.448,1.85),(-.22,.607,1.80),(.10,.761,1.91),(.43,.902,2.124),
+         (.70,1.004,2.409),(.827,1.056,2.647),(.773,1.046,2.75),(.676,1.031,2.754)],
+    ]
+    widths = (.061,.167,.188,.168,.134,.087,.043,.002)
     for sign,side in form.SIDES:
-        shift = .10 if sign>0 else 0
-        segments = [[],[]]
-        for layer,(count,length,width,rise) in enumerate(rows):
-            for i in range(count):
-                t = i/(count-1)
-                x = -.51+1.44*t-.06*layer-.62*shift
-                y = sign*(.29+.46*t+.045*layer)
-                z = 1.669+.626*t**1.37+rise+shift
-                lift = .086+.129*t
-                points = [(x-.092,y-sign*.046,z+.095),
-                    (x+.15*length,y,z-.073),
-                    (x+.56*length,y+sign*.047,z-.073+lift*.40),
-                    (x+.89*length,y+sign*.058,z+.027+lift*.44),
-                    (x+length,y+sign*.045,z+.045+lift*.76),
-                    (x+.77*length,y+sign*.036,z+.044+lift)]
-                sizes = [(.008,width*.32),(.017,width*.82),(.023,width),
-                         (.017,width*.84),(.009,width*.46),(.002,.002)]
-                mat = ("Dark wing groove","Wing copper","Wing copper","Wing gilding")[layer]
-                segments[int(t>.46)].append(form.flame_lock("Thin swept cloud feather",points,sizes,
-                    a[mat],normal=(0,sign,.20),sides=8,steps=2,fluting=.06))
-        for j,parts in enumerate(segments,1):
-            bone = f"Wing.{side}.{j}"
-            metal = form.simplify(form.merge(f"Four tier copper wing {side} {j}",parts),.70)
-            centers = ((-.31,1.71,.092),(-.055,1.84,.105),(.174,1.943,.093)) if j==1 else (
-                (.55,2.103,.100),(.81,2.256,.099),(.995,2.413,.086))
-            relief = []
-            for x,z,r in centers:
-                coil = form.projected_scroll(metal,sign,x-.62*shift,z+shift,r,.012,a["Golden lip"])
-                if coil is not None:
-                    relief.append(coil)
-            bone_parent(metal,rig,bone)
-            if relief:
-                form.attach(rig,bone,f"Chased cloud relief {side} {j}",relief)
+        parts = []
+        for layer,vane in enumerate(vanes):
+            points = [(x,sign*y,z) for x,y,z in vane]
+            profile = [(.014 if i<6 else .007,w*(1-.09*layer)) for i,w in enumerate(widths)]
+            material = a[("Dark wing groove","Wing copper","Wing copper","Wing gilding")[layer]]
+            stations = form.smooth_path(form.profile(points,profile),5)
+            def scallop(i,angle):
+                trailing = max(0,-sign*math.sin(angle))
+                return .32*trailing*math.sin(i*.83+layer*.66)*math.sin(math.pi*i/(len(stations)-1))
+            parts.append(form.sweep("Scalloped thin cast cloud vane",stations,material,12,
+                                    normal=(0,sign,.18),ripple=scallop))
+        wing = merge(f"Four cloud vanes {side}",parts)
+        def weights(v):
+            tip = form.transition(.16,.81,v.x)
+            return {f"Wing.{side}.1":1-tip,f"Wing.{side}.2":tip}
+        # The scroll ridges share the wing's weights and flex with the vanes.
+        coils = [form.projected_scroll(wing,sign,x,z,r,.013,a["Golden lip"])
+                 for x,z,r in ((-.23,1.785,.115),(.075,1.864,.132),(.36,2.01,.128),
+                               (.62,2.186,.116),(.831,2.405,.096))]
+        coils = [coil for coil in coils if coil is not None]
+        if coils:
+            wing = merge(f"Chased copper wing {side}",[wing,*coils])
+        skin(wing,rig,weights)
 
 
 def tail_tresses(rig,a):
@@ -221,13 +220,16 @@ def sculpt(rig):
     ),customize=detail.chased_finish)
     body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Foundry bronze"],a["Old gilding"],horse=True,strong=1.17)
     face = equine_head(rig,a)
-    detail.curled_mane(rig,a,(-1.067,2.487),reach=.72,spread=.36,horse=True)
+    detail.curled_mane(rig,a,(-1.043,2.439),reach=.78,spread=.34,horse=True)
     cloud_wings(rig,a)
     tail_tresses(rig,a)
     horse_armor(rig,a)
-    return a,[body,face],lambda: form.bake_cast(a,"Tianma",
-        [(body,form.volutes),(face,form.volutes)],"gilt bronze")
+    form.raised_scrolls(rig,body,a["Wing gilding"],
+        [(.67,1.51,.135),(.85,1.28,.102),(-.58,1.19,.125)],depth=.010)
+    bronze = ((.323,.243,.150),(.638,.469,.257),(.112,.195,.142),.55,.68)
+    return a,[body,face],lambda: detail.cast_relief_bake(a,"Tianma",
+        [(body,detail.cloud_relief,bronze),(face,detail.cloud_relief,bronze)])
 
 
 def animate(rig):
-    form.animate_guardian(rig,LEGS,[len(TAIL)-1],gait="gallop",wings=True,drop=.68,rise_limit=0)
+    form.animate_guardian(rig,LEGS,[len(TAIL)-1],gait="gallop",wings=True,drop=.68,rise_limit=0,wing_amplitude=.55)

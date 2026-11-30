@@ -6,11 +6,11 @@ from mathutils import Vector
 
 from common import skin, smooth_path
 from kit import armor, guardian_rig, joint_chain, leg_names, rotation, transition
-from materials import FAMILIES, guardian_palette
-from sculpt_bake import bake_sculpt
+from materials import guardian_palette
+from beasts.c3_cast import bake_cast, cloud_incisions
 from beasts.c3_metalwork import LOCK_METAL, crowned_mane, lock, lock_finish, remove_stock_ruff
 from beasts.forms_ch3 import (LEAF, SIDES, WAVES, animal_head, animate_guardian,
-                              articulated_body, bend_weights, loft, mount, wave_relief)
+                              articulated_body, bend_weights, loft, mount)
 
 STUDIO_SIZE=2.44
 SCALE=(1,1,.95)
@@ -38,6 +38,7 @@ DETAILS=(
     ("Blue-green wire",(.264,.408,.363),.51,.60,"bronze",0),
 )
 FINISH=("Wave copper","Copper engraving","Hammered brass","Horn and talons")
+BODY_BRONZE=((.219,.262,.229),(.490,.419,.277),(.062,.168,.130),.62,.57)
 
 
 def skeleton(root):
@@ -122,6 +123,11 @@ def plating(rig,a,body):
                                  (.56,1.38,.249,"Spine"),(-.55,.96,.116,"Front."+side),
                                  (.68,.93,.132,"Hind."+side)):
             cloud_relief(rig,a,body,s,joint,x,z,radius)
+        for layout in ("Front","Hind"):
+            _,knee,ankle,_=map(Vector,LEGS[layout+"."+side])
+            x,_,z=knee.lerp(ankle,.43)
+            cloud_relief(rig,a,body,s,layout+"Shin."+side,x,z,.074 if layout=="Front" else .087)
+
 
 
 def cloud_relief(rig,a,body,sign,joint,x,z,size):
@@ -152,15 +158,16 @@ def cloud_relief(rig,a,body,sign,joint,x,z,size):
                           [(size*.050*w,size*.094*w) for w in widths],
                           a["Cloud relief bronze"],sides=8,steps=1))
     if pieces:
-        mount(rig,joint,"Raised double-cloud scroll on the cast bronze",pieces,.52)
+        mount(rig,joint,"Raised double-cloud scroll on the cast bronze",pieces,.474)
 
 
-def incisions(x,y,z,nx,ny,nz):
-    groove,lip=wave_relief(x,y,z,nx,ny,nz,pitch=.187)
-    flow=48*(z+.052*np.cos(8*x)+.028*np.sin(14*x+3*y))
-    comb=np.clip((np.cos(flow)-.72)*5,0,1)
-    fade=.29+.39*np.square(np.sin(3*x-4*z))
-    return np.maximum(groove*fade,comb*.53),np.maximum(lip*fade,comb*.38)
+def chased_clouds(x,y,z,nx,ny,nz):
+    pitch=.307
+    groove,rim=cloud_incisions(x,y,z,nx,ny,nz,pitch=pitch)
+    # The tight leg clouds follow the oblique cast tendons instead of cutting across them.
+    fine_groove,fine_rim=cloud_incisions(x+.095*z,y,z,nx,ny,nz,pitch=.191)
+    leg=np.clip((1.14-z)*3.0,0,1)
+    return groove*(1-leg)+fine_groove*leg,rim*(1-leg)+fine_rim*leg
 
 
 def sculpt(rig):
@@ -173,15 +180,9 @@ def sculpt(rig):
                  reach=.51,width=.079,rows=(10,7),ratio=.47)
     ruff_and_tail(rig,a)
     plating(rig,a,body)
-    def bake():
-        FAMILIES["chaofeng bronze"]=((.174,.221,.192),(.458,.385,.253),(.042,.141,.119),.60,.59)
-        try:
-            bake_sculpt(a,"Bronze with saltwater patina",
-                [(body,"chaofeng bronze",incisions),(neck,"chaofeng bronze",incisions),
-                 (head,"chaofeng bronze",None)],tile=644)
-        finally:
-            del FAMILIES["chaofeng bronze"]
-    return a,[body,neck,head],bake
+    castings=[(body,BODY_BRONZE,chased_clouds),(neck,BODY_BRONZE,chased_clouds),
+              (head,BODY_BRONZE,None)]
+    return a,[obj for obj,_,_ in castings],lambda:bake_cast(a,"Chaofeng",castings)
 
 
 def animate(rig):

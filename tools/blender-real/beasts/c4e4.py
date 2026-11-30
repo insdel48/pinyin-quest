@@ -118,6 +118,13 @@ def tail_engraving(x,y,z,nx,ny,nz):
         rim*.86,np.clip((.102-abs(ring-.16))*16,0,1))
 
 
+def body_clouds(x,y,z,nx,ny,nz):
+    # Pull the arcs up over the shoulders and down toward each hock.
+    sweep = .18*np.sin(3.3*x) + .075*np.sin(5.8*z+2.45*x)
+    groove,crest = detail.cloud_relief(x*1.06,y,z+sweep,nx,ny,nz)
+    return groove*.91,crest*.82
+
+
 def crown(rig,a):
     branches = []
     for sign,_ in form.SIDES:
@@ -169,7 +176,7 @@ def sculpt(rig):
     body = form.quadruped(rig,LEGS,TRUNK,NECK,a["Body"],a["Gilt border"],strong=1.72)
     face = form.feline(rig,a,(-1.205,0,1.919),(1.20,1.31,1.06),"Body","Pale tiger cheeks",
                        "Burnt stone","Tiger ivory",ear_height=.08,gape=.075)
-    detail.curled_mane(rig,a,(-1.20,2.089),reach=.81,spread=.61)
+    detail.curled_mane(rig,a,(-1.22,2.124),reach=.84,spread=.63,flowing_crown=True)
     form.raised_scrolls(rig,body,a["Carved sand crests"],[
         (.59,1.38,.153),(.83,1.19,.131),(-.61,.99,.123),(-.71,.53,.103)],
         depth=.012)
@@ -179,9 +186,11 @@ def sculpt(rig):
     for i,(sign,side) in enumerate(form.SIDES,3):
         form.side_plate(rig,a,i,"Front."+side,-.655,sign*.637,1.497,sign,.329,.333,FINISH,bulge=.160)
     saddle_plate(rig,a)
-    return a,[body,face,tails],lambda: detail.inlaid_bake(a,"Lu Wu",
-        [(body,form.volutes,None),(face,form.tiger_face,None),(tails,tail_engraving,"bronze")],
-        ((.359,.254,.146),(.713,.545,.303),(.142,.197,.130),.68,.26))
+    gold = ((.359,.263,.151),(.646,.486,.273),(.127,.185,.132),.65,.29)
+    tail_bronze = ((.305,.235,.150),(.617,.461,.247),(.128,.196,.150),.55,.68)
+    return a,[body,face,tails],lambda: detail.cast_relief_bake(a,"Lu Wu",
+        [(body,body_clouds,gold),(face,form.tiger_face,gold),
+         (tails,tail_engraving,tail_bronze)])
 
 
 def animate(rig):

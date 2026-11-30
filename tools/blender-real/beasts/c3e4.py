@@ -1,14 +1,17 @@
 """Yinglong: a coiled sea dragon with filigreed bronze wings and four storm pearls."""
 import math
 
+import numpy as np
+
 from mathutils import Vector
 
 from common import cord, merge, mesh_object, simplify, skin, smooth_path, sphere, sweep
 from kit import armor, guardian_rig, joint_chain, leg_names, rotation, transition
-from materials import FAMILIES, guardian_palette
-from sculpt_bake import bake_sculpt
+from materials import guardian_palette
+from beasts.c3_cast import GREEN_BRONZE, bake_cast, scale_incisions
+from beasts.c3_metalwork import LOCK_METAL, crowned_mane, lock_finish, remove_stock_ruff
 from beasts.forms_ch3 import (LEAF, SIDES, WAVES, animal_head, animate_guardian, articulated_body,
-                              bend_weights, blade, flame_lock, loft, mount, wave_relief)
+                              bend_weights, blade, flame_lock, loft, mount)
 
 STUDIO_SIZE=3.85
 # Keep the near wing below the top of the battle camera at the normal spawn.
@@ -55,11 +58,12 @@ DETAILS=(
     ("Gold saddle",(.47,.346,.185),.54,.69,"bronze",0),
     ("Deep sea jade",(.122,.307,.233),.45,.29,"jade",0),
     ("Worn jade",(.263,.418,.319),.48,.27,"jade",0),
-    ("Wing silk jade",(.151,.298,.258),.56,.33,"jade",0),
+    LOCK_METAL,
     ("Storm pearl",(.260,.65,.466),.22,.08,"jade",.90),
     ("Pearl engraving",(.49,.79,.58),.26,.11,"jade",.65),
 )
 FINISH=("Deep sea jade","Dark cast seams","Gold wire","Worn jade")
+SCALE_PATCH_UV=((.06,.68),(.50,.92),(.94,.68),(.88,.24),(.50,.051),(.12,.24),(.50,.77),(.50,.40))
 
 
 def skeleton(root):
@@ -177,10 +181,8 @@ def raised_scales(surface,a,bounds):
                 faces.extend((center+j,center+(j+1)%6,center+(6 if j<2 else 7))
                              for j in range(6))
                 faces.extend(((center,center+6,center+7),(center+2,center+7,center+6)))
-    loops=[]
-    for face in faces:
-        loops.extend((.06+.78*(vertices[j].x%1),.09+.79*(vertices[j].z%1)) for j in face)
-    return mesh_object("Overlapping cast dragon scales",vertices,faces,a["Dragon bronze"],loops)
+    loops=[SCALE_PATCH_UV[j%len(SCALE_PATCH_UV)] for face in faces for j in face]
+    return mesh_object("Overlapping cast dragon scales",vertices,faces,a["Dulled metal"],loops)
 
 
 def coils(rig,a):
@@ -297,27 +299,41 @@ def wing_geometry(rig,a):
         mount(rig,"WingTip."+side,"Open scrollwork bronze wing "+side,ornaments,.485)
 
 
+def yinglong_atlas(label,base,orm,normal):
+    lock_finish(label,base,orm,normal)
+    if label!="Dulled metal":
+        return
+    v,u=np.mgrid[0:1:complex(len(base)),0:1:complex(len(base))]
+    radius=np.hypot((2*u-1)*.84,(2*v-1))
+    stain=np.clip((radius-.73)*3.9,0,.93)
+    crest=np.exp(-np.square((radius-.685)/.089))*np.clip((.88-v)*2,0,1)
+    ground=np.array((.239,.353,.274))
+    aged=np.array((.054,.145,.105))
+    bright=np.array((.619,.497,.278))
+    base[:]=ground+stain[...,None]*(aged-ground)+crest[...,None]*(bright-ground)*.66
+    orm[:,:,0]=1-.25*stain
+    orm[:,:,1]=.61+.16*stain-.20*crest
+    orm[:,:,2]=.58-.21*stain+.18*crest
+
+
+def scale_work(x,y,z,nx,ny,nz):
+    return scale_incisions(x,y,z+.059*y,nx,ny,nz,pitch=.113,depth=.97)
+
+
 def sculpt(rig):
-    a=guardian_palette("Yinglong","bronze",size=1024,details=DETAILS)
+    a=guardian_palette("Yinglong","bronze",size=1024,details=DETAILS,customize=yinglong_atlas)
     body,neck=dragon_body(rig,a)
     tail=coils(rig,a)
     head=animal_head(rig,a,(-1.309,0,2.657),(.98,1.29,.96),"dragon","Dragon bronze","Gold wire",
                      "Horn and talons","Gold saddle",ruff=1.18)
+    remove_stock_ruff(rig)
+    crowned_mane(rig,a,(-1.309,0,2.642),(1.07,1.44,1.07),
+                 reach=.705,width=.084,rows=(8,6),ratio=.287)
     wing_geometry(rig,a)
     armor_scutes(rig,a)
-    def scales(x,y,z,nx,ny,nz):
-        return wave_relief(x,y,z+.075*y,nx,ny,nz,pitch=.115,depth=1.25)
-
-    def bake():
-        family="yinglong bronze"
-        FAMILIES[family]=((.241,.266,.208),(.552,.484,.301),(.058,.137,.115),.57,.58)
-        try:
-            bake_sculpt(a,"Gilt bronze and coiled dragon scale relief",
-                [(body,family,scales),(neck,family,scales),(tail,family,scales),
-                 (head,family,None)],tile=652)
-        finally:
-            del FAMILIES[family]
-    return a,[body,neck,tail,head],bake
+    castings=[(body,GREEN_BRONZE,scale_work),(neck,GREEN_BRONZE,scale_work),
+              (tail,GREEN_BRONZE,scale_work),(head,GREEN_BRONZE,scale_work)]
+    return a,[obj for obj,_,_ in castings],lambda:bake_cast(a,"Yinglong",castings)
 
 
 def animate(rig):

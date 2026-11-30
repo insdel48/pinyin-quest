@@ -1,6 +1,7 @@
 """Dangkang. A pot-fired blue-grey boar, chestnut bronze bristles and wheat engravings."""
 import math
 
+import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -8,17 +9,18 @@ from mathutils.bvhtree import BVHTree
 from common import bone_parent, cord, smooth_path, sphere, surface, sweep
 from kit import cast_union
 from beasts.bronze_mane import flame_lock, mane_finish
+from beasts.relief_bake import Finish, bake_relief, emboss
 from materials import guardian_palette
 from beasts.forms_ch2 import (SIDES, carved_lock, abraded_swatches, ears, eyes, fixture, horn, legs_from, loft, move,
-                             rig_for, sculpt_castings, swatch, tail_lofts, torso, trace)
+                             rig_for, swatch, tail_lofts, torso, trace)
 
 STUDIO_SIZE=2.20
 CAMERAS=[("concept",(.045,0,1.13),-.73,.50,3.52)]
 HAZE=(("Spine",(.02,.36,1.84),(.18,.44,1.95),(.36,.49,2.02),.061),
       ("Spine",(.31,.48,1.2),(.49,.57,1.38),(.65,.55,1.51),.069))
 LEGS=legs_from(
-    ((-.76,.371,1.19),(-.92,.431,.60),(-.85,.452,.170),(-1.024,.456,.056)),
-    ((.75,.381,1.21),(.60,.419,.63),(.992,.465,.186),(.879,.469,.06)),stagger=.14)
+    ((-.76,.453,1.12),(-.92,.475,.55),(-.85,.493,.175),(-1.024,.497,.056)),
+    ((.75,.419,1.16),(.60,.464,.58),(.992,.498,.193),(.879,.502,.06)),stagger=.14)
 JOINTS=[(.70,0,1.34),(-.545,0,1.32),(-.85,0,1.24),(-1.19,0,1.08),
         (-1.24,0,1.00),(-1.63,0,.74)]
 TAIL=[(1.15,0,1.53),(1.39,-.036,1.76),(1.44,-.074,2.01),(1.25,-.087,2.09)]
@@ -43,29 +45,42 @@ def skeleton(root):
     return rig_for(root,"Dangkang ceramic skeleton",JOINTS,TAIL,LEGS)
 
 
-def motif_paths():
-    bamboo=[]
-    for k in range(3):
-        cx=-.93+k*.26
-        cz=.60+k*.175
-        bamboo.append([(cx-.12,cz-.21),(cx-.033,cz-.025),(cx+.12,cz+.292)])
-        for i in range(3):
-            x=cx-.047+i*.054
-            z=cz-.035+i*.115
-            for sign in (-1,1):
-                bamboo.append([(x,z),(x+sign*.094,z+.040),(x+sign*(.168-i*.019),z+.103)])
-                bamboo.append([(x,z),(x+sign*.073,z+.066),(x+sign*(.168-i*.019),z+.103)])
-    return bamboo
-
-MOTIFS=motif_paths()
+BAMBOO_STEMS=[(-1.02,.35,.26,.53),(-.88,.68,.29,.58),(-.56,1.07,.27,.42)]
 
 
 def incisions(x,y,z,nx,ny,nz):
-    side=np.clip((abs(ny)-.08)*4,0,1)
-    mark=trace(x,z,MOTIFS,.008,.005)*side
-    lip=trace(x,z,MOTIFS,.014,.006)*side
-    strata=.5+.5*np.sin(22*z+7*x+1.17*np.sin(10*x-3*z))
-    return mark*.81+.093*strata**12,-mark*.93+lip*.28-.46*strata**10
+    sider=np.clip((abs(ny)-.05)*4.1,0,1)
+    stem_mask=np.zeros_like(x)
+    leaf_mask=np.zeros_like(x)
+    vein_mask=np.zeros_like(x)
+    for px,pz,dx,dz in BAMBOO_STEMS:
+        stem=[(px,pz),(px+.43*dx,pz+.48*dz),(px+dx,pz+dz)]
+        stem_mask=np.maximum(stem_mask,trace(x,z,[stem],.010,.009))
+        for t in (.34,.62,.88):
+            for side in (-1,1):
+                bx=px+t*t*dx
+                bz=pz+t*dz
+                vx=side*(.155-.024*t)
+                vz=.097+.053*t
+                length=np.hypot(vx,vz)
+                u=((x-bx)*vx+(z-bz)*vz)/(length*length)
+                w=((z-bz)*vx-(x-bx)*vz)/length
+                tip=np.clip(u,0,1)
+                radius=.025*np.sin(math.pi*tip)
+                cross=w-.013*np.sin(math.pi*tip)
+                leaf=np.clip((radius-abs(cross))/.010,0,1)
+                leaf_mask=np.maximum(leaf_mask,leaf)
+                vein_mask=np.maximum(vein_mask,leaf*np.exp(-(cross/.004)**2))
+    band=5.5*z+4*x+.72*np.sin(8*y)
+    seam=np.exp(-(np.sin(band)/.10)**2)*.0016
+    relief=(.010*stem_mask+.014*leaf_mask-.010*vein_mask)*sider-seam
+    return relief,np.zeros_like(x)
+
+
+def cheek_detail(x,y,z,nx,ny,nz):
+    phase=42*(z+.18*x+.018*np.sin(26*y))
+    side=np.clip((abs(ny)-.19)*3,0,1)
+    return side*(-.003*(.5+.5*np.cos(phase))**8),np.zeros_like(x)
 
 
 def face(rig,a):
@@ -258,20 +273,26 @@ def sculpt(rig):
     body=torso(rig,a,LEGS,
         ([(-1.14,0,1.20),(-.90,0,1.28),(-.62,0,1.375),(-.25,0,1.415),
           (.09,0,1.425),(.43,0,1.40),(.77,0,1.385),(1.024,0,1.415),(1.20,0,1.48)],
-         [(.324,.339),(.524,.526),(.586,.621),(.627,.693),(.608,.694),
-          (.566,.668),(.531,.568),(.386,.428),(.172,.209)]),
+         [(.360,.366),(.569,.584),(.652,.670),(.688,.733),(.679,.723),
+          (.628,.695),(.585,.605),(.418,.442),(.188,.218)]),
         ([(-.655,0,1.23),(-.902,0,1.31),(-1.193,0,1.23)],
-         [(.394,.430),(.463,.442),(.286,.247)]),
-        ((.255,.291,.142),(.269,.326,.138)),foot="Claw",foot_size=(.299,.313,.173),
-        hoof=True,resolution=.014,tris=11600)
+         [(.425,.469),(.482,.482),(.322,.264)]),
+        ((.327,.343,.164),(.321,.373,.157)),foot="Claw",foot_size=(.352,.334,.185),
+        hoof=True,resolution=.014,tris=11600,ankle_overlap=.19)
     head=face(rig,a)
+    for part in rig.children:
+        if part.parent_bone in {"Head","Jaw"}:
+            part.location.z-=.094
+    bpy.context.view_layer.update()
+    emboss(body,incisions,amount=.41)
     bristles(rig,a,body,head)
     tail_lofts(rig,a,TAIL,[(.123,.108),(.087,.075),(.060,.063),(.031,.037)])
     saddle(rig,a,body)
     wheat_relief(rig,a,body)
-    blue=((.254,.287,.331),(.608,.508,.351),.65,.16,.27)
-    return a,[body,head],lambda:sculpt_castings(a,"Dangkang ceramics",
-        [(body,blue,incisions),(head,blue,incisions)],tile=1024)
+    blue=Finish((.270,.327,.356),(.112,.166,.163),(.515,.443,.308),
+                (.51,.44,.30),.64,.47,.51,groove_depth=.011,edge_height=.014)
+    return a,[body,head],lambda:bake_relief(a,"Dangkang grey bronze",
+        [(body,blue,incisions),(head,blue,cheek_detail)])
 
 
 def animate(rig):
