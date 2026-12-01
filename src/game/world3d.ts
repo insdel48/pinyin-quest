@@ -364,7 +364,7 @@ export class World {
       this.pal = pal; this.palPos.set(PAL_X, 0, PAL_Z);
       this.scene.add(holder);
       this.anim(DUR.page, k => { pal.fade = k; mats.forEach(m => { m.opacity = k; }); }, () => { if (this.pal === pal && !reducedMotion()) pal.actor.play("Roar"); });
-    }).catch(() => {});
+    }).catch(() => { if (this.palWant === model) this.palWant = null; }); // 没加载出来：下次再设同一只时重新下载
   }
   /** 伙伴能量（0~1）：攒满时金光大盛，提醒孩子可以叫它了 */
   setPalPower(frac: number) { this.palPower = Math.max(0, Math.min(1, frac)); }

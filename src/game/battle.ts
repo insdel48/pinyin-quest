@@ -83,6 +83,7 @@ export class Battle {
   private pal: PalInfo | null;
   private palBtn: HTMLButtonElement | null = null;
   private palBusy = false;
+  private cancelStroke: (() => void) | null = null;
   /** 神兽捣乱（黑雾盖卡片）：这一场会不会来、来过没有、已经发过几手牌 */
   private mischief: boolean; private mischiefDone = false; private dealt = 0;
 
@@ -96,6 +97,7 @@ export class Battle {
     this.bossHp.hidden = true;
     this.bubble.addEventListener("click", () => this.replay());
     this.pal = g.palInfo();
+    g.world.setPal(this.pal?.id ?? null); // 上次没加载出来的伙伴模型，每场开打时再试一次
     this.mischief = !this.tutorial && (story ? story.mischief : kind !== "battle");
     if (this.pal) {
       const info = PAL_SKILL[this.pal.skill];
@@ -243,31 +245,27 @@ export class Battle {
     this.paint();
     this.phase = "spell";
     if (this.tutorial && this.si === 0) void this.demoTap();
-    if (fogNow) { this.mischiefDone = true; void this.fogCards(); }
+    if (fogNow) this.fogCards();
   }
 
   // ---------- 神兽捣乱：黑雾盖住卡片，用手指擦掉 ----------
-  private async fogCards() {
-    await wait(700);
-    if (!this.alive || this.phase !== "spell") return;
+  /** 发牌的同时神兽喷一口黑雾：盖住一张要用的卡（不擦就拼不出来）和另一张，孩子碰到卡之前就已经盖好 */
+  private fogCards() {
     const syl = this.syls[this.si];
-    const free = this.cards.filter(c => !c.used && !c.gone);
-    // 一张一定是要用的卡（不擦就拼不出来），再随便盖一张
-    const need = free.filter(c => syl.parts.includes(c.text)), other = free.filter(c => !need.includes(c));
+    const need = this.cards.filter(c => syl.parts.includes(c.text)), other = this.cards.filter(c => !need.includes(c));
     const pickOne = (list: Card[]) => list.length ? list[Math.floor(this.g.rng() * list.length)] : null;
     const a = pickOne(need), b = pickOne(other.length ? other : need.filter(c => c !== a));
+    if (!a) return;
+    this.mischiefDone = true;
     this.g.world.spew();
-    await wait(450);
-    if (!this.alive || this.phase !== "spell") return;
     for (const c of [a, b]) {
       if (!c) continue;
       c.fog = 1; c.el.classList.add("fog"); c.el.style.setProperty("--fog", "1");
       c.el.setAttribute("aria-label", "被黑雾盖住的卡片，用手指擦一擦");
-      enter(c.el.appendChild(h("i", "mist")), 0, 0);
+      c.el.append(h("i", "mist"));
     }
     sfx("nope");
     this.g.toast("黑雾盖住卡片啦！用手指擦一擦");
-    void say("v:fog");
   }
   /** 擦黑雾：在卡片上来回划，划够了雾就散（卡片拖不起来，直到擦干净） */
   private rubFog(c: Card, d: number) {
@@ -395,7 +393,7 @@ export class Battle {
     c.el.addEventListener("pointerup", e => {
       if (rub && e.pointerId === rub.id) {
         const tapped = rub.d < 20; rub = null;
-        if (tapped && c.fog > 0) { shake(c.el); this.g.toast("在卡片上来回擦一擦"); }
+        if (tapped && c.fog > 0) { shake(c.el); this.g.toast("在卡片上来回擦一擦"); void say("v:fog"); }
         return;
       }
       const d = mine(e);
@@ -421,6 +419,7 @@ export class Battle {
 
   /** 放卡片：字母从卡片（或拖到的地方）飞进格子 */
   private place(c: Card, at: number | null, from?: Pt) {
+    if (c.fog > 0) return; // 被黑雾盖住的卡要先擦干净
     const i = at ?? this.slots.findIndex(s => s === null);
     if (i < 0) return;
     const prev = this.slots[i];
@@ -530,6 +529,8 @@ export class Battle {
     this.zone = zone; this.stroke = stroke;
     if (this.pendingTrace || this.teaching) this.showGuide();
     let pts: { x: number; y: number; t: number }[] = [], pid: number | null = null; // 只认第一根手指划的这一笔
+    // 划到一半叫了伙伴：这一笔作废、线擦掉，等伙伴回来重新划
+    this.cancelStroke = () => { pid = null; pts = []; path.getAnimations().forEach(a => a.cancel()); path.setAttribute("d", ""); };
     zone.addEventListener("pointerdown", e => {
       if (this.phase !== "tone" || pid !== null) return;
       pid = e.pointerId;
@@ -644,7 +645,7 @@ export class Battle {
       return hurt;
     }));
     if (blocked === "shield") { sfx("chime"); this.g.toast("竹盾挡住啦！"); void say("v:shield"); }
-    if (blocked === "pal") { sfx("chime"); this.g.toast(`${this.pal?.name ?? "伙伴"}的石盾挡住啦！`); void say("v:pal-block"); }
+    if (blocked === "pal") { sfx("chime"); this.g.toast("伙伴的石盾挡住啦！"); void say("v:pal-block"); }
     if (this.g.run.over === "lost") { this.phase = "done"; await wait(900); this.alive = false; this.g.runLost(); return true; }
     await wait(700);
     await this.teach();
@@ -779,6 +780,7 @@ export class Battle {
     this.paintPal(); this.g.save();
     const was = this.phase; this.phase = "busy";
     clearTimeout(this.checkTimer);
+    if (was === "tone") this.cancelStroke?.();
     this.endDrag()?.remove();
     sfx("chime"); void say("v:pal-go");
     this.g.world.palStrike(PAL_SKILL[p.skill].shout, () => {
