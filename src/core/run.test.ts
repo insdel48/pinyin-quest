@@ -29,7 +29,7 @@ it("处理连胜、提示容量、答错和竹盾", () => {
   run.boons = ["wick", "gold", "shield", "calm"];
   run.layer = 2;
   expect(monsterDistance(run)).toBe(3);
-  expect(onAnswer(run, "a", "correct", rng)).toEqual({ heartLost: false, hintGained: null, stars: 2 });
+  expect(onAnswer(run, "a", "correct", rng)).toEqual({ heartLost: false, blocked: null, hintGained: null, stars: 2 });
   expect(onAnswer(run, "b", "correct", rng).hintGained).toBeNull();
   expect(run.streak).toBe(2);
   expect(useHint(run, "trace")).toBe(true);

@@ -1,4 +1,5 @@
 // 界面小工具：建元素、舞台坐标、各种图标和名字。
+import type { PalSkill } from "../core/pal";
 import type { BoonId, HintId, NodeType, Tone } from "../core/types";
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", html = ""): HTMLElementTagNameMap[K] {
@@ -49,6 +50,15 @@ export const ICON = {
   play: svg(`<path d="M10 6l15 10-15 10z" fill="currentColor"/>`),
   finger: svg(`<path d="M13 28c-3-2-6-7-7-10-.5-2 2-3 3.5-1.5L12 19V6.5a2 2 0 0 1 4 0V15v-3a2 2 0 0 1 4 0v4-2a2 2 0 0 1 4 0v8c0 4-2 6-3 6z" fill="#f8f2e3"/>`),
   kid: svg(`<circle cx="16" cy="18" r="10" fill="#f0cfae"/><path d="M6 17c0-7 4-11 10-11s10 4 10 11c-2-3-3-5-4-6l-1 3-2-4-2 3-2-4-2 4-2-3-1 4c-1-1-3 1-4 3z" fill="#22201d" stroke="#22201d"/><circle cx="12.5" cy="18.5" r="1.3" fill="#2b2a26" stroke="none"/><circle cx="19.5" cy="18.5" r="1.3" fill="#2b2a26" stroke="none"/><path d="M12 22q4 3 8 0"/><path d="M15.5 23.5q1 2 2 0" fill="#e9858a" stroke="#e9858a"/>`),
+};
+
+/** 伙伴的本事：名字、一句话说明、图标、撞上神兽时飘起来的字 */
+export const PAL_SKILL: Record<PalSkill, { name: string; namePy: string; desc: string; descPy: string; icon: string; shout: string }> = {
+  charge: { name: "猛冲", namePy: "měng chōng", desc: "撞碎一块铜甲", descPy: "zhuàng suì yí kuài tóng jiǎ", shout: "猛冲！", icon: svg(`<path d="M4 22l8-4-2 8 8-6 1 7 5-9 4 3-2-8 4-3-7-1 1-6-5 5-3-6-1 7-7-3 4 6z" fill="#f0b04a"/>`) },
+  heal: { name: "回春", namePy: "huí chūn", desc: "回一颗心", descPy: "huí yì kē xīn", shout: "回春！", icon: svg(`<path d="M16 27S5 20 5 12a5.5 5.5 0 0 1 11-1 5.5 5.5 0 0 1 11 1c0 8-11 15-11 15z" fill="#e8a6aa"/><path d="M16 13v8M12 17h8"/>`) },
+  gift: { name: "送宝", namePy: "sòng bǎo", desc: "送你一个道具", descPy: "sòng nǐ yí gè dào jù", shout: "送宝！", icon: svg(`<path d="M11 9h10l4 6c2 5 0 13-9 13S5 20 7 15z" fill="#c0533c"/><path d="M11 9l-2-5h14l-2 5M12 9h8"/>`) },
+  guard: { name: "石盾", namePy: "shí dùn", desc: "替你挡一口", descPy: "tì nǐ dǎng yì kǒu", shout: "石盾！", icon: svg(`<path d="M16 3l10 4v8c0 7-5 12-10 14C11 27 6 22 6 15V7z" fill="#a9a59a"/><path d="M11 12h10M11 17h10M13 22h6"/>`) },
+  might: { name: "神威", namePy: "shén wēi", desc: "撞碎铜甲，还替你挡一口", descPy: "zhuàng suì tóng jiǎ hái tì nǐ dǎng yì kǒu", shout: "神威！", icon: svg(`<path d="M5 24l3-14 5 6 3-10 3 10 5-6 3 14z" fill="#f0d27a"/><path d="M6 27h20"/>`) },
 };
 
 /** 四种声调的标准划法，画在 340×64 的框里 */

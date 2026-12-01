@@ -364,3 +364,65 @@ svg { display: block; }
   :is(.btn, .node.can, .chapter:not(.locked), .choice, .beast:not(.locked), .entry:not(.locked), .chip, .items .it:not(.empty), .pair-btn:not(.done)):hover { border-color: var(--gold); }
   .card:not(.used):not(.gone):hover { transform: translateY(-4px); }
 }
+
+/* 伙伴：小乐身后神兽头顶上的圆按钮，外圈金线是攒的力气，攒满了整个亮起来 */
+.palbtn { left: 64px; top: 286px; width: 124px; height: 124px; border-radius: 50%; display: grid; place-items: center; align-content: center; gap: 0; background: var(--glass-2); border: 1.5px solid var(--line-soft); box-shadow: var(--shadow); z-index: 4; transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out); }
+.palbtn .ring { position: absolute; inset: -4px; width: 132px; height: 132px; transform: rotate(-90deg); pointer-events: none; }
+.palbtn .ring circle { fill: none; stroke: rgba(214, 170, 90, .22); stroke-width: 6; }
+.palbtn .ring .fg { stroke: var(--gold); stroke-linecap: round; stroke-dasharray: 339.3; stroke-dashoffset: calc(339.3 * (1 - var(--k, 0))); filter: drop-shadow(0 0 6px var(--glow)); transition: stroke-dashoffset var(--dur-page) var(--ease-out); }
+.palbtn .ic { width: 44px; height: 44px; opacity: .7; transition: opacity var(--dur-base) var(--ease-out); }
+.palbtn .ic svg { width: 44px; height: 44px; }
+.palbtn b { font-family: var(--f-han); font-size: 22px; color: var(--text); line-height: 1.1; }
+.palbtn b .zy-p { font-size: 11px; }
+.palbtn.awake { border-color: var(--line); }
+.palbtn.ready { background: radial-gradient(circle at 50% 40%, rgba(246, 211, 138, .95), rgba(201, 146, 46, .92)); border-color: #ffe4a8; box-shadow: 0 0 34px var(--glow), var(--shadow); animation: pulse 1.1s var(--ease-move) infinite; }
+/* 攒满时外面一圈光一明一暗：只动透明度和大小，不每帧重画阴影 */
+.palbtn::after { content: ""; position: absolute; inset: -12px; border-radius: 50%; box-shadow: 0 0 36px 6px rgba(243, 198, 107, .85); opacity: 0; pointer-events: none; }
+.palbtn.ready::after { animation: palglow 1.1s var(--ease-move) infinite; }
+.palbtn.ready .ic { opacity: 1; }
+.palbtn.ready b { color: #2a1a08; }
+.palbtn.ready b .zy-p { color: #4a300e; }
+.palbtn:active { transform: scale(.94); transition-duration: var(--dur-press); }
+@keyframes palglow { 50% { opacity: 1; transform: scale(1.06); } }
+
+/* 神兽捣乱：黑雾盖住卡片，擦一擦才散（--fog 从 1 擦到 0） */
+.card { position: relative; }
+.card .mist { position: absolute; inset: -6px; border-radius: 12px; pointer-events: none; opacity: var(--fog, 1); background: radial-gradient(circle at 30% 35%, rgba(167, 123, 255, .9), transparent 55%), radial-gradient(circle at 70% 70%, rgba(60, 24, 96, .95), transparent 60%), radial-gradient(circle at 60% 25%, rgba(42, 22, 64, .98), transparent 55%), rgba(26, 12, 40, .92); box-shadow: 0 0 22px rgba(167, 123, 255, .6); animation: fogdrift 2.4s var(--ease-move) infinite; }
+.card.fog { color: transparent; }
+@keyframes fogdrift { 50% { transform: scale(1.04) rotate(2deg); } }
+
+/* 净化结算：三颗星一颗颗亮，新伙伴、觉醒 */
+.wincard { gap: 16px; min-height: 0; top: 120px; }
+.wincard .title { font-size: 22px; color: var(--text-dim); letter-spacing: .3em; }
+.wincard h2 { font-family: var(--f-han); font-size: 52px; text-shadow: 0 0 18px var(--glow); }
+.rank { display: inline-flex; gap: 4px; align-items: center; }
+.rank i { width: 26px; height: 26px; color: rgba(214, 170, 90, .28); display: block; transition: color var(--dur-base) var(--ease-out); }
+.rank i svg { width: 100%; height: 100%; }
+.rank i.on { color: var(--gold); filter: drop-shadow(0 0 6px var(--glow)); }
+.rank.big { gap: 18px; }
+.rank.big i { width: 86px; height: 86px; }
+.newpal { display: flex; gap: 16px; align-items: center; padding: 12px 22px; border: 1.5px solid var(--line); border-radius: 12px; background: rgba(243, 198, 107, .08); text-align: left; }
+.newpal .ic, .newpal .ic svg { width: 56px; height: 56px; }
+.newpal p { color: var(--text) !important; font-family: var(--f-han); font-size: 28px !important; }
+.newpal small { font-size: 20px; color: var(--text-dim); }
+.awoke { font-family: var(--f-han); font-size: 30px; color: var(--gold); text-shadow: 0 0 14px var(--glow); display: flex; flex-direction: column; align-items: center; }
+.awoke small { font-size: 19px; color: var(--text-dim); text-shadow: none; }
+.tip3 { font-family: var(--f-han); font-size: 22px !important; }
+
+/* 章节卡：每只神兽的菱形按星数点亮；伙伴按钮 */
+.chapter .foes i.r1, .chapter .foes i.r2 { background: var(--gold); }
+.chapter .foes i.r3 { background: #ffe9b0; box-shadow: 0 0 8px var(--glow); }
+.chapter .ok { width: auto; display: flex; align-items: center; gap: 4px; font-family: var(--f-py); font-size: 20px; font-weight: 700; padding: 2px 10px 2px 6px; border-radius: 999px; background: rgba(20, 15, 10, .7); }
+.chapter .ok svg { width: 22px; height: 22px; }
+.chapter .ok.full { background: linear-gradient(180deg, #f6d38a, #c9922e); color: #2a1a08; }
+.chapter-foot { display: flex; gap: 14px; justify-content: center; }
+.pal-chip .ic, .pal-chip .ic svg { width: 30px; height: 30px; }
+.pal-chip em, .beast-info em { font-style: normal; font-size: 18px; color: #2a1a08; background: var(--gold); border-radius: 999px; padding: 0 10px; margin-left: 8px; }
+
+/* 图鉴：本事、星数、带它出战 */
+.beast-info .skill { display: flex; align-items: center; gap: 10px; font-family: var(--f-han); font-size: 22px; color: var(--text); padding: 6px 0; }
+.beast-info .skill .ic, .beast-info .skill .ic svg { width: 36px; height: 36px; }
+.beast-info .take { align-self: flex-start; margin: 2px 0 8px; }
+.beast-info .take:disabled { opacity: 1; border-color: var(--gold); color: var(--gold); }
+.beast.awake { border-color: var(--gold); }
+.beast.awake b { color: #ffe9b0; text-shadow: 0 0 10px var(--glow); }

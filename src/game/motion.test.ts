@@ -27,6 +27,10 @@ function cssProblems(text: string): string[] {
     }
     if (kind === "transition" && (sub === "" || sub === "-duration" || sub === "-delay") && /(^|[\s,])\d*\.?\d+m?s\b/.test(value)) bad.push(`${decl}  ← 时长改用 var(--dur-press / quick / base / page)`);
   }
+  // 关键帧只动透明度、位移缩放旋转和描线：阴影、滤镜、颜色、尺寸每帧都要重画，平板上会掉帧
+  for (const m of src.matchAll(/@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)) {
+    for (const p of m[2].matchAll(/([a-z-]+)\s*:/g)) if (!["opacity", "transform", "translate", "scale", "rotate", "stroke-dashoffset", "offset"].includes(p[1])) bad.push(`@keyframes ${m[1]} 里的 ${p[1]}  ← 只动 opacity / transform；要发光就在伪元素上放好阴影，只动它的透明度`);
+  }
   // 变量名要完整对上（--ease-out-typo 这种浏览器会整条丢掉）
   for (const m of src.matchAll(/var\(--(ease|dur)-([a-z0-9-]+)\s*[,)]/g)) if (!(m[2] in (m[1] === "ease" ? EASE : DUR))) bad.push(`${m[0]}  ← motion.ts 里没有这个名字`);
   return bad;
@@ -59,6 +63,8 @@ it("检查本身能拦住常见的绕过写法", () => {
   expect(cssProblems(".a { transition: opacity var(--dur-oops, 200ms) var(--ease-out); }").length).toBeGreaterThan(0);
   expect(cssProblems(".a { transition: opacity var(--dur-quick) var(--ease-out-typo); }").length).toBeGreaterThan(0);
   expect(cssProblems(".a { animation: spin 2s infinite; }")).toHaveLength(1);
+  expect(cssProblems("@keyframes glow { 50% { box-shadow: 0 0 9px red; transform: scale(1.1); } }")).toHaveLength(1);
+  expect(cssProblems("@keyframes ok { from { opacity: 0; transform: none; } to { opacity: 1; } }")).toEqual([]);
   expect(cssProblems(".a { transition: opacity .2s var(--ease-out); }")).toHaveLength(1);
   expect(cssProblems("/* transition: opacity .2s ease; */ .a { animation: march 1s linear infinite; }")).toEqual([]);
   expect(scriptProblems("x.ts", "el.animate(frames, 999);")).toHaveLength(1);
