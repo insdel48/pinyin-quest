@@ -393,7 +393,7 @@ export class Battle {
     c.el.addEventListener("pointerup", e => {
       if (rub && e.pointerId === rub.id) {
         const tapped = rub.d < 20; rub = null;
-        if (tapped && c.fog > 0) { shake(c.el); this.g.toast("在卡片上来回擦一擦"); void say("v:fog"); }
+        if (tapped && c.fog > 0 && this.phase === "spell") { shake(c.el); this.g.toast("在卡片上来回擦一擦"); void say("v:fog"); }
         return;
       }
       const d = mine(e);

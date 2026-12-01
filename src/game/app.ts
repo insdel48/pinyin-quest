@@ -151,7 +151,7 @@ export class Game {
   save() {
     store.set(PROFILE_KEY, saveProfile(this.profile));
     // 冒险里的“局”只活在这一章，不写进闯关的存档（不然“继续闯关”会接到冒险的进度）
-    if (this.run && !this.run.over && !this.chapter) { store.set(RUN_KEY, JSON.stringify(this.run)); store.set(PATH_KEY, JSON.stringify(this.path)); }
+    if (this.run && !this.run.over && !this.storyRun) { store.set(RUN_KEY, JSON.stringify(this.run)); store.set(PATH_KEY, JSON.stringify(this.path)); }
   }
 
   private toasts = h("div", "toast");
@@ -207,7 +207,7 @@ export class Game {
       void tryFullscreen();
       if (saved) {
         try {
-          this.chapter = null;
+          this.chapter = null; this.storyRun = false;
           this.run = JSON.parse(saved) as RunState;
           this.run.pal ??= 0; this.run.palGuard ??= 0; // 旧存档里没有伙伴
           this.run.map.scenes = this.run.map.scenes.map(s => SCENE_IDS.includes(s) ? s : "c2"); // 旧版存档里的水墨场景
@@ -267,8 +267,10 @@ export class Game {
     return true;
   }
 
+  /** 现在这一局是冒险里开的（只活在那一章，不写进闯关存档） */
+  private storyRun = false;
   private startRun() {
-    this.chapter = null;
+    this.chapter = null; this.storyRun = false;
     const seed = (Date.now() % 2147483646) + 1;
     this.run = newRun(this.profile, seed);
     this.rng = makeRng(seed + 17);
@@ -472,7 +474,7 @@ export class Game {
   private async playChapter(c: StoryChapter) {
     this.chapter = c;
     const seed = (Date.now() % 2147483646) + 1;
-    this.run = newRun(this.profile, seed); this.rng = makeRng(seed + 31);
+    this.run = newRun(this.profile, seed); this.rng = makeRng(seed + 31); this.storyRun = true;
     this.collectedAtStart = this.profile.collected.length;
     this.world.setScene(c.id as SceneId);
     await this.narrate(ruby(c.title, c.titlePy), c.intro, `n:${c.id}-intro`);
