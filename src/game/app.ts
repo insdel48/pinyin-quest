@@ -379,8 +379,8 @@ export class Game {
   private beasts(): string[] { try { return JSON.parse(store.get(BEAST_KEY) ?? "[]") as string[]; } catch { return []; } }
   /** 每只神兽打出过的最好星数 */
   private ranks(): Record<string, number> { try { const r = JSON.parse(store.get(RANK_KEY) ?? "{}"); return r && typeof r === "object" ? r as Record<string, number> : {}; } catch { return {}; } }
-  /** 带着出战的伙伴（必须是净化过的） */
-  private palId(): string | null { const id = store.get(PAL_KEY); return id && this.beasts().includes(id) ? id : null; }
+  /** 带着出战的伙伴（必须是净化过的；没选过就带第一只，老存档也马上能用上） */
+  private palId(): string | null { const id = store.get(PAL_KEY), got = this.beasts(); return id && got.includes(id) ? id : got[0] ?? null; }
   private setPal(id: string) { store.set(PAL_KEY, id); this.world.setPal(id); }
   private foeById(id: string) { for (const c of STORY.chapters) for (const e of c.enemies) if (e.id === id) return { c, e }; return null; }
   palInfo(): PalInfo | null {
@@ -401,7 +401,7 @@ export class Game {
       const open = i === 0 || done.has(STORY.chapters[i - 1].id);
       // 每只神兽一颗菱形，按打出过的最好星数点亮；右下角是这一章拿到的星星（满分十二颗）
       const got = c.enemies.reduce((n, e) => n + (rank[e.id] ?? 0), 0);
-      const b = h("button", "chapter" + (open ? "" : " locked") + (done.has(c.id) ? " done" : ""), `<span class="pic" style="background-image:url(${import.meta.env.BASE_URL}bg/${c.id}.jpg)"></span><span class="no">第 ${i + 1} 章</span><b>${ruby(c.title, c.titlePy)}</b><span class="foes">${c.enemies.map(e => `<i title="${e.name}" class="${e.boss ? "boss" : ""} r${rank[e.id] ?? 0}"></i>`).join("")}</span>${got ? `<span class="ok${got === c.enemies.length * 3 ? " full" : ""}">${ICON.star}${got}/${c.enemies.length * 3}</span>` : ""}`);
+      const b = h("button", "chapter" + (open ? "" : " locked") + (done.has(c.id) ? " done" : ""), `<span class="pic" style="background-image:url(${import.meta.env.BASE_URL}bg/${c.id}.jpg)"></span><span class="no">第 ${i + 1} 章</span><b>${ruby(c.title, c.titlePy)}</b><span class="foes">${c.enemies.map(e => `<i title="${e.name}" class="${e.boss ? "boss" : ""} r${rank[e.id] ?? 0}"></i>`).join("")}</span>${got ? `<span class="ok${got === c.enemies.length * 3 ? " full" : ""}">${ICON.star}${got}/${c.enemies.length * 3}</span>` : done.has(c.id) ? `<span class="ok">${ICON.star}</span>` : ""}`);
       if (open) this.once(b, () => this.playChapter(c)); else b.disabled = true;
       row.append(b);
     });
@@ -524,12 +524,12 @@ export class Game {
       this.storyResolve = resolve;
       this.battle = new Battle(this, e.boss ? "boss" : "battle", r => {
         this.battle = null; this.storyResolve = null;
-        const fresh = !this.beasts().includes(e.id);
+        const fresh = !this.beasts().includes(e.id), hadPal = !!this.palId();
         this.addBeast(e.id);
         endBattle(this.run, e.boss ? "elite" : "battle"); this.hud.update(); this.save();
         const ranks = this.ranks(), before = ranks[e.id] ?? 0, stars = rankFor(r.mistakes);
         if (stars > before) { ranks[e.id] = stars; store.set(RANK_KEY, JSON.stringify(ranks)); }
-        void this.winCard(e, stars, before, fresh).then(() => resolve(true));
+        void this.winCard(e, stars, before, fresh, hadPal).then(() => resolve(true));
       }, { kind: e.boss ? "ding" : "blob", model: e.id, questions, mischief });
     });
   }
@@ -539,11 +539,10 @@ export class Game {
    * 净化一只神兽后的结算：星星一颗颗亮起来；第一次净化的神兽成为伙伴（还没有伙伴就直接带上），
    * 第一次拿满三颗星的伙伴觉醒。点“继续”接着走。
    */
-  private winCard(e: StoryEnemy, stars: 1 | 2 | 3, before: number, fresh: boolean): Promise<void> {
+  private winCard(e: StoryEnemy, stars: 1 | 2 | 3, before: number, fresh: boolean, hadPal: boolean): Promise<void> {
     return new Promise(resolve => {
       const sk = PAL_SKILL[palSkill(e.title, e.boss)];
-      const hadPal = !!this.palId();
-      if (fresh && !hadPal) this.setPal(e.id);
+      if (fresh && !hadPal) this.setPal(e.id); // 第一只净化的神兽直接带上
       const awoke = stars === 3 && before < 3;
       const card = h("div", "panel center-card wincard", `<span class="title">${ruby("净化成功", "jìng huà chéng gōng")}</span><h2>${ruby(e.name, e.namePy)}</h2>
         <div class="rank big">${[1, 2, 3].map(() => `<i>${ICON.star}</i>`).join("")}</div>`);
@@ -573,7 +572,7 @@ export class Game {
       })();
     });
   }
-  private addBeast(id: string) { const s = new Set(this.beasts()); s.add(id); store.set(BEAST_KEY, JSON.stringify([...s])); }
+  private addBeast(id: string) { const s = new Set(this.beasts()); s.add(id); store.set(BEAST_KEY, JSON.stringify([...s])); this.world.setPal(this.palId()); }
 
   /** 冒险里心用完了：这一章重来 */
   private chapterLost() {
