@@ -5,18 +5,20 @@ import { pairsEvent, statueEvent } from "../core/events";
 import { compose } from "../core/pinyin";
 import { buy, loadProfile, saveProfile, SHOP } from "../core/progress";
 import { makeRng, pick, shuffle } from "../core/rng";
+import { palSkill, rankFor } from "../core/pal";
 import { campHeal, chestChoices, endBattle, finishRun, moveTo, newRun, takeChoice, type RunState } from "../core/run";
 import type { HintId, Item, MapNode, OutfitId, Profile, SceneId, Syllable } from "../core/types";
 import { hasVoice, say, sfx, unlockAudio, wait } from "./audio";
-import { Battle, sentenceQuestion } from "./battle";
+import { Battle, sentenceQuestion, type PalInfo } from "./battle";
 import { Tutorial } from "./tutorial";
 import { bump, DUR, EASE, enter, installMotionVars, leave, play, pop, setShown, shake, tick } from "./motion";
 import { picSvg } from "./pics";
-import { BOON_INFO, h, HINT_INFO, ICON, NODE_INFO, ruby } from "./ui";
+import { BOON_INFO, h, HINT_INFO, ICON, NODE_INFO, PAL_SKILL, ruby } from "./ui";
 import { SCENE_IDS, STAGE_H, STAGE_W, World } from "./world3d";
 
 // NODE_KEY：进了还没打完的节点；PATH_KEY：这一局走过的节点；TIPS_KEY：教过的东西（新手关、道具）
-const PROFILE_KEY = "pq-profile", RUN_KEY = "pq-run", NODE_KEY = "pq-node", PATH_KEY = "pq-path", TIPS_KEY = "pq-tips", STORY_KEY = "pq-story", BEAST_KEY = "pq-beasts";
+// PAL_KEY：带着出战的伙伴；RANK_KEY：每只神兽打出过的最好星数（三颗星的伙伴觉醒）
+const PROFILE_KEY = "pq-profile", RUN_KEY = "pq-run", NODE_KEY = "pq-node", PATH_KEY = "pq-path", TIPS_KEY = "pq-tips", STORY_KEY = "pq-story", BEAST_KEY = "pq-beasts", PAL_KEY = "pq-pal", RANK_KEY = "pq-rank";
 
 // 冒险故事（Gemini 写的《山海寻字记》，tools/story.py 整理）
 interface StorySentence { text: string; targets: number[]; pinyin: string[] }
@@ -112,8 +114,8 @@ export class Game {
   private path: string[] = [];
   private collectedAtStart = 0;
   private tutorial: Tutorial | null = null;
-  /** 教过的东西：tutorial = 新手关走完或跳过，hint = 第一场战斗里教过道具 */
-  tips: { tutorial?: boolean; hint?: boolean } = (() => { try { return JSON.parse(store.get(TIPS_KEY) ?? "{}"); } catch { return {}; } })();
+  /** 教过的东西：tutorial = 新手关走完或跳过，hint = 第一场战斗里教过道具，pal = 第一次攒满时教过叫伙伴 */
+  tips: { tutorial?: boolean; hint?: boolean; pal?: boolean } = (() => { try { return JSON.parse(store.get(TIPS_KEY) ?? "{}"); } catch { return {}; } })();
   saveTips() { store.set(TIPS_KEY, JSON.stringify(this.tips)); }
 
   constructor(root: HTMLElement) {
@@ -126,6 +128,7 @@ export class Game {
     this.screen = root.querySelector("#screen")!;
     this.world = new World(root.querySelector("#gl")!);
     this.world.setOutfit(this.profile.meta.outfit);
+    this.world.setPal(this.palId()); // 伙伴一直跟在小乐身后（首页、路线图、战斗里都在）
     this.world.start();
     this.hud = new Hud(this);
     this.stage.append(this.hud.root);
@@ -204,6 +207,7 @@ export class Game {
       if (saved) {
         try {
           this.run = JSON.parse(saved) as RunState;
+          this.run.pal ??= 0; this.run.palGuard ??= 0; // 旧存档里没有伙伴
           this.run.map.scenes = this.run.map.scenes.map(s => SCENE_IDS.includes(s) ? s : "c2"); // 旧版存档里的水墨场景
           this.rng = makeRng(this.run.seed + this.run.layer * 7919 + 1);
           try { this.path = JSON.parse(store.get(PATH_KEY) ?? "[]") as string[]; } catch { this.path = []; }
@@ -373,6 +377,16 @@ export class Game {
   private storyDone(): string[] { try { return JSON.parse(store.get(STORY_KEY) ?? "[]") as string[]; } catch { return []; } }
   /** 净化过的神兽（敌人编号），收进神兽图鉴 */
   private beasts(): string[] { try { return JSON.parse(store.get(BEAST_KEY) ?? "[]") as string[]; } catch { return []; } }
+  /** 每只神兽打出过的最好星数 */
+  private ranks(): Record<string, number> { try { const r = JSON.parse(store.get(RANK_KEY) ?? "{}"); return r && typeof r === "object" ? r as Record<string, number> : {}; } catch { return {}; } }
+  /** 带着出战的伙伴（必须是净化过的） */
+  private palId(): string | null { const id = store.get(PAL_KEY); return id && this.beasts().includes(id) ? id : null; }
+  private setPal(id: string) { store.set(PAL_KEY, id); this.world.setPal(id); }
+  private foeById(id: string) { for (const c of STORY.chapters) for (const e of c.enemies) if (e.id === id) return { c, e }; return null; }
+  palInfo(): PalInfo | null {
+    const id = this.palId(), f = id ? this.foeById(id) : null;
+    return f ? { id: f.e.id, name: f.e.name, namePy: f.e.namePy, skill: palSkill(f.e.title, f.e.boss), awake: this.ranks()[f.e.id] === 3 } : null;
+  }
 
   /** 选章节：按顺序解锁 */
   chapters() {
@@ -382,22 +396,33 @@ export class Game {
     const done = new Set(this.storyDone());
     const panel = h("div", "panel chapters", `<h2>${ruby("山海寻字记", "shān hǎi xún zì jì")}</h2>`);
     const row = h("div", "chapter-row");
+    const rank = this.ranks();
     STORY.chapters.forEach((c, i) => {
       const open = i === 0 || done.has(STORY.chapters[i - 1].id);
-      const b = h("button", "chapter" + (open ? "" : " locked") + (done.has(c.id) ? " done" : ""), `<span class="pic" style="background-image:url(${import.meta.env.BASE_URL}bg/${c.id}.jpg)"></span><span class="no">第 ${i + 1} 章</span><b>${ruby(c.title, c.titlePy)}</b><span class="foes">${c.enemies.map(e => `<i title="${e.name}" class="${e.boss ? "boss" : ""}"></i>`).join("")}</span>${done.has(c.id) ? `<span class="ok">${ICON.star}</span>` : ""}`);
+      // 每只神兽一颗菱形，按打出过的最好星数点亮；右下角是这一章拿到的星星（满分十二颗）
+      const got = c.enemies.reduce((n, e) => n + (rank[e.id] ?? 0), 0);
+      const b = h("button", "chapter" + (open ? "" : " locked") + (done.has(c.id) ? " done" : ""), `<span class="pic" style="background-image:url(${import.meta.env.BASE_URL}bg/${c.id}.jpg)"></span><span class="no">第 ${i + 1} 章</span><b>${ruby(c.title, c.titlePy)}</b><span class="foes">${c.enemies.map(e => `<i title="${e.name}" class="${e.boss ? "boss" : ""} r${rank[e.id] ?? 0}"></i>`).join("")}</span>${got ? `<span class="ok${got === c.enemies.length * 3 ? " full" : ""}">${ICON.star}${got}/${c.enemies.length * 3}</span>` : ""}`);
       if (open) this.once(b, () => this.playChapter(c)); else b.disabled = true;
       row.append(b);
     });
     const got = this.beasts().length, all = STORY.chapters.reduce((n, c) => n + c.enemies.length, 0);
     const book = h("button", "btn small beast-btn", `${BOOK_ICON}<span>${ruby("神兽图鉴", "shén shòu tú jiàn")} ${got} / ${all}</span>`); book.addEventListener("click", () => this.bestiary());
-    panel.append(row, book);
+    const foot = h("div", "chapter-foot"); foot.append(book);
+    const pal = this.palInfo();
+    if (pal) {
+      // 现在带着谁：点开图鉴就能换
+      const chip = h("button", "btn small pal-chip", `<span class="ic">${PAL_SKILL[pal.skill].icon}</span><span>${ruby("伙伴", "huǒ bàn")}·${ruby(pal.name, pal.namePy)}${pal.awake ? `<em>${ruby("觉醒", "jué xǐng")}</em>` : ""}</span>`);
+      chip.addEventListener("click", () => this.bestiary(pal.id)); foot.append(chip);
+    }
+    panel.append(row, foot);
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => this.home());
     this.show("chapters", back, panel);
   }
 
   /** 神兽图鉴：净化过的神兽可以点开看 3D 模型和来历，没净化的只显示剪影。换一只时只换模型和右边的介绍 */
-  private bestiary() {
+  private bestiary(start?: string) {
     const got = new Set(this.beasts());
+    const rank = this.ranks();
     const all = STORY.chapters.flatMap(c => c.enemies.map(e => ({ c, e })));
     const list = h("div", "panel beast-list", `<h2>${ruby("神兽图鉴", "shén shòu tú jiàn")}</h2>`);
     const grid = h("div", "beast-grid");
@@ -408,21 +433,35 @@ export class Game {
       this.world.setScene((cur?.c.id ?? "c1") as SceneId);
       this.world.showcase(cur?.e.id ?? null);
       info.innerHTML = cur
-        ? `<span class="title">${cur.e.boss ? ruby("镇守神兽", "zhèn shǒu shén shòu") : ruby("山海神兽", "shān hǎi shén shòu")} · ${ruby(cur.c.title, cur.c.titlePy)}</span><b>${ruby(cur.e.title, cur.e.titlePy)}·${ruby(cur.e.name, cur.e.namePy)}</b><p>${ruby(cur.e.defeat, cur.e.defeatPy)}</p>`
+        ? `<span class="title">${cur.e.boss ? ruby("镇守神兽", "zhèn shǒu shén shòu") : ruby("山海神兽", "shān hǎi shén shòu")} · ${ruby(cur.c.title, cur.c.titlePy)}</span><b>${ruby(cur.e.title, cur.e.titlePy)}·${ruby(cur.e.name, cur.e.namePy)}</b>${palBlock(cur.e)}<p>${ruby(cur.e.defeat, cur.e.defeatPy)}</p>`
         : `<b>${ruby("还没有神兽", "hái méi yǒu shén shòu")}</b><p>${ruby("去冒险里净化失控的神兽，它们会来到这里", "qù mào xiǎn lǐ jìng huà shī kòng de shén shòu tā men huì lái dào zhè lǐ")}</p>`;
+      if (cur) {
+        // 带它出战：换伙伴就在这里
+        const take = h("button", "btn small take", "");
+        const paint = () => { const on = this.palId() === cur.e.id; take.classList.toggle("primary", !on); take.disabled = on; take.innerHTML = on ? `${ICON.star}<span>${ruby("出战中", "chū zhàn zhōng")}</span>` : `${ICON.play}<span>${ruby("带它出战", "dài tā chū zhàn")}</span>`; };
+        take.addEventListener("click", () => { this.setPal(cur.e.id); sfx("chime"); paint(); bump(take, 1.08); this.toast(`${cur.e.name} 跟你出发啦`); void say("v:pal-take"); });
+        paint();
+        info.querySelector(".skill")!.after(take);
+      }
       if (!first) [...info.children].forEach((el, i) => enter(el, 30 * i, 6, DUR.base));
     };
     for (const c of STORY.chapters) {
       grid.append(h("span", "beast-ch", ruby(c.title, c.titlePy)));
       for (const e of c.enemies) {
         const has = got.has(e.id);
-        const b = h("button", "beast" + (has ? "" : " locked") + (e.boss ? " boss" : ""), `<b>${has ? ruby(e.name, e.namePy) : "？"}</b>`);
+        const b = h("button", "beast" + (has ? "" : " locked") + (e.boss ? " boss" : "") + (rank[e.id] === 3 ? " awake" : ""), `<b>${has ? ruby(e.name, e.namePy) : "？"}</b>`);
         if (has) { btns.set(e.id, b); b.addEventListener("click", () => { if (!b.classList.contains("on")) select({ c, e }); }); } else b.disabled = true;
         grid.append(b);
       }
     }
     list.append(grid);
-    select(all.find(x => got.has(x.e.id)) ?? null, true);
+    // 星数和本事：没打满三颗星的提示还差几颗
+    const palBlock = (e: StoryEnemy) => {
+      const sk = PAL_SKILL[palSkill(e.title, e.boss)], r = rank[e.id] ?? 0;
+      const stars = `<span class="rank">${[1, 2, 3].map(i => `<i class="${i <= r ? "on" : ""}">${ICON.star}</i>`).join("")}</span>`;
+      return `<div class="skill"><span class="ic">${sk.icon}</span><span>${ruby(sk.name, sk.namePy)}：${ruby(sk.desc, sk.descPy)}</span>${stars}${r === 3 ? `<em>${ruby("已觉醒", "yǐ jué xǐng")}</em>` : ""}</div>`;
+    };
+    select(all.find(x => x.e.id === start && got.has(x.e.id)) ?? all.find(x => got.has(x.e.id)) ?? null, true);
     const back = h("button", "btn small back", `${ICON.back}<span>回去</span>`); back.addEventListener("click", () => { this.world.showcase(null); this.chapters(); });
     this.show("bestiary", back, list, info);
   }
@@ -434,10 +473,10 @@ export class Game {
     this.collectedAtStart = this.profile.collected.length;
     this.world.setScene(c.id as SceneId);
     await this.narrate(ruby(c.title, c.titlePy), c.intro, `n:${c.id}-intro`);
-    for (const e of c.enemies) {
+    for (const [i, e] of c.enemies.entries()) {
       if (this.chapter !== c) return;
       await this.enemyIntro(e);
-      const won = await this.storyFight(e);
+      const won = await this.storyFight(e, i > 0);
       if (!won) return;
     }
     const done = new Set(this.storyDone()); done.add(c.id); store.set(STORY_KEY, JSON.stringify([...done]));
@@ -475,17 +514,65 @@ export class Game {
     await wait(500);
   }
 
-  private storyFight(e: StoryEnemy): Promise<boolean> {
+  /** mischief：这只神兽会用黑雾捣乱（每章第一只不会） */
+  private storyFight(e: StoryEnemy, mischief: boolean): Promise<boolean> {
     const picks = e.boss ? e.sentences : shuffle(this.rng, e.sentences).slice(0, 2);
     const questions = picks.map(s => sentenceQuestion(`${e.id}-${e.sentences.indexOf(s)}`, s.text, s.targets, s.pinyin));
     return new Promise(resolve => {
       this.show("fight-in");
       this.hud.show(true); this.hud.update();
       this.storyResolve = resolve;
-      this.battle = new Battle(this, e.boss ? "boss" : "battle", () => { this.battle = null; this.storyResolve = null; this.addBeast(e.id); endBattle(this.run, e.boss ? "elite" : "battle"); this.hud.update(); this.save(); resolve(true); }, { kind: e.boss ? "ding" : "blob", model: e.id, questions });
+      this.battle = new Battle(this, e.boss ? "boss" : "battle", r => {
+        this.battle = null; this.storyResolve = null;
+        const fresh = !this.beasts().includes(e.id);
+        this.addBeast(e.id);
+        endBattle(this.run, e.boss ? "elite" : "battle"); this.hud.update(); this.save();
+        const ranks = this.ranks(), before = ranks[e.id] ?? 0, stars = rankFor(r.mistakes);
+        if (stars > before) { ranks[e.id] = stars; store.set(RANK_KEY, JSON.stringify(ranks)); }
+        void this.winCard(e, stars, before, fresh).then(() => resolve(true));
+      }, { kind: e.boss ? "ding" : "blob", model: e.id, questions, mischief });
     });
   }
   private storyResolve: ((won: boolean) => void) | null = null;
+
+  /**
+   * 净化一只神兽后的结算：星星一颗颗亮起来；第一次净化的神兽成为伙伴（还没有伙伴就直接带上），
+   * 第一次拿满三颗星的伙伴觉醒。点“继续”接着走。
+   */
+  private winCard(e: StoryEnemy, stars: 1 | 2 | 3, before: number, fresh: boolean): Promise<void> {
+    return new Promise(resolve => {
+      const sk = PAL_SKILL[palSkill(e.title, e.boss)];
+      const hadPal = !!this.palId();
+      if (fresh && !hadPal) this.setPal(e.id);
+      const awoke = stars === 3 && before < 3;
+      const card = h("div", "panel center-card wincard", `<span class="title">${ruby("净化成功", "jìng huà chéng gōng")}</span><h2>${ruby(e.name, e.namePy)}</h2>
+        <div class="rank big">${[1, 2, 3].map(() => `<i>${ICON.star}</i>`).join("")}</div>`);
+      if (fresh) card.append(h("div", "newpal", `<span class="ic">${sk.icon}</span><p>${ruby(`${e.name}成了你的伙伴`, `${e.namePy} chéng le nǐ de huǒ bàn`)}<br><small>${ruby(sk.name, sk.namePy)}：${ruby(sk.desc, sk.descPy)}${hadPal ? "" : ` · ${ruby("跟你一起出发", "gēn nǐ yì qǐ chū fā")}`}</small></p>`));
+      if (awoke) card.append(h("div", "awoke", `<span>${ruby(`${e.name}觉醒了`, `${e.namePy} jué xǐng le`)}</span><small>${ruby("当伙伴时，少攒一点力气就能出招", "dāng huǒ bàn shí shǎo zǎn yì diǎn lì qì jiù néng chū zhāo")}</small>`));
+      else if (stars < 3) card.append(h("p", "tip3", `${ruby("一次都不错，就能拿三颗星", "yí cì dōu bú cuò jiù néng ná sān kē xīng")}`));
+      const row = h("div", "row");
+      if (hadPal && this.palId() !== e.id) {
+        const take = h("button", "btn", `${sk.icon}<span>${ruby("带它出战", "dài tā chū zhàn")}</span>`);
+        this.once(take, () => { this.setPal(e.id); sfx("chime"); take.innerHTML = `${ICON.star}<span>${ruby("出战中", "chū zhàn zhōng")}</span>`; bump(take, 1.08); });
+        row.append(take);
+      }
+      const next = h("button", "btn primary", `${ICON.play}<span>继续</span>`); this.once(next, () => resolve());
+      row.append(next); card.append(row);
+      this.show(`win:${e.id}`, card);
+      const nav = this.nav;
+      // 星星一颗颗亮起来，拿到几颗亮几颗
+      const slots = [...card.querySelectorAll<HTMLElement>(".rank.big i")];
+      slots.forEach((el, i) => setTimeout(() => { if (this.nav !== nav || i >= stars) return; el.classList.add("on"); pop(el, .5); sfx(i === 2 ? "chime" : "coin"); }, DUR.page + 260 * i));
+      void (async () => {
+        await wait(DUR.page + 260 * stars + 200);
+        if (this.nav !== nav) return;
+        await say(`v:star${stars}`);
+        if (this.nav !== nav) return;
+        if (fresh) await say("v:pal-new");
+        else if (awoke) await say("v:pal-awake");
+      })();
+    });
+  }
   private addBeast(id: string) { const s = new Set(this.beasts()); s.add(id); store.set(BEAST_KEY, JSON.stringify([...s])); }
 
   /** 冒险里心用完了：这一章重来 */

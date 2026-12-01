@@ -21,6 +21,10 @@ export interface RunState {
   recycle: { itemId: string; layer: number }[];
   errors: string[];
   shieldUsed: boolean;
+  /** 伙伴攒的力气（旧存档里没有，按 0 算） */
+  pal?: number;
+  /** 伙伴的石盾：还能挡几口 */
+  palGuard?: number;
   over: null | "won" | "lost";
 }
 
@@ -36,7 +40,7 @@ export function newRun(profile: Profile, seed: number): RunState {
   return {
     seed, runNo: profile.runsCompleted + 1, map, layer: 0, nodeId: null,
     hearts: maxHearts, maxHearts, hints: [pick(rng, HINTS)], hintCap: 3 + Number(profile.meta.extraSlot),
-    boons: [], stars: 0, streak: 0, usedItems: [], recycle: [], errors: [], shieldUsed: false, over: null,
+    boons: [], stars: 0, streak: 0, usedItems: [], recycle: [], errors: [], shieldUsed: false, pal: 0, palGuard: 0, over: null,
   };
 }
 
@@ -50,8 +54,9 @@ export function monsterDistance(run: RunState): number {
 
 export function onAnswer(
   run: RunState, itemId: string, result: AnswerResult, rng: () => number,
-): { heartLost: boolean; hintGained: HintId | null; stars: number } {
+): { heartLost: boolean; blocked: "shield" | "pal" | null; hintGained: HintId | null; stars: number } {
   let heartLost = false;
+  let blocked: "shield" | "pal" | null = null;
   let hintGained: HintId | null = null;
   if (result === "correct") {
     run.streak++;
@@ -69,6 +74,10 @@ export function onAnswer(
     if (!run.errors.includes(itemId)) run.errors.push(itemId);
     if (run.boons.includes("shield") && !run.shieldUsed) {
       run.shieldUsed = true;
+      blocked = "shield";
+    } else if ((run.palGuard ?? 0) > 0) {
+      run.palGuard = (run.palGuard ?? 0) - 1;
+      blocked = "pal";
     } else if (run.hearts > 0) {
       run.hearts--;
       heartLost = true;
@@ -78,7 +87,7 @@ export function onAnswer(
   run.usedItems.push(itemId);
   const stars = starsFor(result, run.boons);
   run.stars += stars;
-  return { heartLost, hintGained, stars };
+  return { heartLost, blocked, hintGained, stars };
 }
 
 export function useHint(run: RunState, hint: HintId): boolean {

@@ -2,6 +2,7 @@
 import { classifyTone } from "../core/gesture";
 import { analyze, compose, itemSyllables, makeCards } from "../core/pinyin";
 import { battleMonsters, pickQuestion, recordAnswer, type AnswerResult } from "../core/progress";
+import { palFull, palGain, palReady, palUse, type PalSkill } from "../core/pal";
 import { bossQuestions, monsterDistance, onAnswer, startBattle, useHint } from "../core/run";
 import type { HintId, Item, MonsterKind, Syllable, Tone } from "../core/types";
 import { hasVoice, preload, say, sfx, stopVoice, wait } from "./audio";
@@ -9,7 +10,7 @@ import type { Game } from "./app";
 import { picSvg } from "./pics";
 import { bump, DUR, EASE, enter, fadeStroke, fly, leave, play, playKeep, pop, reducedMotion, setShown, shake, type Pt } from "./motion";
 import { SLOT_FONT, SlotRow, type SlotLook } from "./slots";
-import { h, HINT_INFO, ICON, mouthSvg, TONE_PATH } from "./ui";
+import { h, HINT_INFO, ICON, mouthSvg, PAL_SKILL, ruby, TONE_PATH } from "./ui";
 import { foeFor } from "./world3d";
 
 type Kind = "battle" | "elite" | "boss";
@@ -32,9 +33,14 @@ export function sentenceQuestion(id: string, text: string, targets: number[], pi
   return { id, voice: "t:" + id, chars: [...text], targets, syls: pinyin.map(analyze), sentence: true };
 }
 /** 冒险故事里的一个敌人：用哪种怪物模型，出哪几道题 */
-export interface StoryFoe { kind: MonsterKind; model: string; questions: Question[] }
+export interface StoryFoe { kind: MonsterKind; model: string; questions: Question[]; mischief: boolean }
+/** 带着出战的伙伴：哪只神兽、什么本事、觉醒没有 */
+export interface PalInfo { id: string; name: string; namePy: string; skill: PalSkill; awake: boolean }
+/** 一场打完交给外面的：错了几次（评星用） */
+export interface BattleResult { mistakes: number }
 type Phase = "intro" | "spell" | "tone" | "busy" | "done";
-type Card = { text: string; used: boolean; gone: boolean; el: HTMLDivElement };
+/** fog：盖在卡片上的黑雾还剩多少（0 = 没有），擦干净才能拖 */
+type Card = { text: string; used: boolean; gone: boolean; el: HTMLDivElement; fog: number };
 
 const CHECK_DELAY = 700; // 放满格子后等一会儿再判，期间还能点格子把卡拿回来
 
@@ -72,8 +78,15 @@ export class Battle {
   private checkTimer = 0;
   private alive = true;
   private tutorial: boolean;
+  /** 这一场错了几次（拼错、划错各算一次），这一个音有没有错过（一次就对算“完美”） */
+  private mistakes = 0; private sylWrong = false; private qMistakes = 0;
+  private pal: PalInfo | null;
+  private palBtn: HTMLButtonElement | null = null;
+  private palBusy = false;
+  /** 神兽捣乱（黑雾盖卡片）：这一场会不会来、来过没有、已经发过几手牌 */
+  private mischief: boolean; private mischiefDone = false; private dealt = 0;
 
-  constructor(private g: Game, private kind: Kind, private onEnd: () => void, private story: StoryFoe | null = null) {
+  constructor(private g: Game, private kind: Kind, private onEnd: (r: BattleResult) => void, private story: StoryFoe | null = null) {
     // 跳过了新手关的孩子，第一道题还是给最基本的手指提示
     this.tutorial = !g.tips.tutorial && g.profile.runsCompleted === 0 && Object.keys(g.profile.items).length < 2;
     this.strip.append(this.stripInner);
@@ -82,6 +95,16 @@ export class Battle {
     this.bossHp.innerHTML = "<b></b><i></i>"; // b：受击后慢半拍追上来的残影，看得出这一下掉了多少
     this.bossHp.hidden = true;
     this.bubble.addEventListener("click", () => this.replay());
+    this.pal = g.palInfo();
+    this.mischief = !this.tutorial && (story ? story.mischief : kind !== "battle");
+    if (this.pal) {
+      const info = PAL_SKILL[this.pal.skill];
+      const b = h("button", "palbtn" + (this.pal.awake ? " awake" : ""), `<svg class="ring" viewBox="0 0 120 120"><circle cx="60" cy="60" r="54"/><circle class="fg" cx="60" cy="60" r="54"/></svg><span class="ic">${info.icon}</span><b>${ruby(this.pal.name, this.pal.namePy)}</b>`);
+      b.setAttribute("aria-label", `叫伙伴${this.pal.name}出招：${info.desc}`);
+      b.addEventListener("click", () => this.summon());
+      this.root.insertBefore(b, this.bubble); this.palBtn = b;
+      this.paintPal();
+    }
     g.present("battle", this.root);
     g.hud.setHint(id => this.useHint(id));
     requestAnimationFrame(() => this.track());
@@ -159,7 +182,7 @@ export class Battle {
   private targetEls: HTMLElement[] = [];
   private stripBottom = 200; private sealsW = 0;
   private async beginItem(item: Question, weak: boolean) {
-    this.q = item; this.weak = weak;
+    this.q = item; this.weak = weak; this.qMistakes = this.mistakes;
     if (!this.story) { this.hits = 0; this.totalHits = item.syls.length; } // 闯关模式一只怪一道题；首领按每道题重新算
     this.syls = item.syls; this.si = 0;
     this.failed = this.assisted = this.wrongCalled = false;
@@ -192,18 +215,20 @@ export class Battle {
 
   private beginSyllable() {
     const syl = this.syls[this.si];
-    this.teaching = false;
+    this.teaching = false; this.sylWrong = false;
     this.total = this.distance = monsterDistance(this.g.run);
     this.g.world.setApproach(this.distance, this.total);
     this.slots = syl.parts.map(() => null);
     const texts = makeCards(syl, this.g.rng, syl.kind === "three" ? 6 : 5);
+    const fogNow = this.mischief && !this.mischiefDone && this.dealt > 0 && !this.tutorial; // 第二手牌起，神兽会用黑雾盖住两张卡（一场一次）
+    this.dealt++;
     this.endDrag()?.remove();
     this.inbound.forEach(f => f?.cancel()); this.inbound = []; this.flights.clear();
     this.hand.replaceChildren(); this.hand.classList.remove("rest");
     this.cards = texts.map((text, i) => {
       const el = h("div", "card", text);
       el.setAttribute("role", "button"); el.setAttribute("aria-label", `卡片 ${text}`);
-      const c: Card = { text, used: false, gone: false, el };
+      const c: Card = { text, used: false, gone: false, el, fog: 0 };
       this.bindCard(c);
       this.hand.append(el);
       enter(el, 30 * i, 18); // 新的一手牌从下面依次发上来
@@ -218,7 +243,44 @@ export class Battle {
     this.paint();
     this.phase = "spell";
     if (this.tutorial && this.si === 0) void this.demoTap();
+    if (fogNow) { this.mischiefDone = true; void this.fogCards(); }
   }
+
+  // ---------- 神兽捣乱：黑雾盖住卡片，用手指擦掉 ----------
+  private async fogCards() {
+    await wait(700);
+    if (!this.alive || this.phase !== "spell") return;
+    const syl = this.syls[this.si];
+    const free = this.cards.filter(c => !c.used && !c.gone);
+    // 一张一定是要用的卡（不擦就拼不出来），再随便盖一张
+    const need = free.filter(c => syl.parts.includes(c.text)), other = free.filter(c => !need.includes(c));
+    const pickOne = (list: Card[]) => list.length ? list[Math.floor(this.g.rng() * list.length)] : null;
+    const a = pickOne(need), b = pickOne(other.length ? other : need.filter(c => c !== a));
+    this.g.world.spew();
+    await wait(450);
+    if (!this.alive || this.phase !== "spell") return;
+    for (const c of [a, b]) {
+      if (!c) continue;
+      c.fog = 1; c.el.classList.add("fog"); c.el.style.setProperty("--fog", "1");
+      c.el.setAttribute("aria-label", "被黑雾盖住的卡片，用手指擦一擦");
+      enter(c.el.appendChild(h("i", "mist")), 0, 0);
+    }
+    sfx("nope");
+    this.g.toast("黑雾盖住卡片啦！用手指擦一擦");
+    void say("v:fog");
+  }
+  /** 擦黑雾：在卡片上来回划，划够了雾就散（卡片拖不起来，直到擦干净） */
+  private rubFog(c: Card, d: number) {
+    if (c.fog <= 0) return;
+    c.fog = Math.max(0, c.fog - d / 260);
+    c.el.style.setProperty("--fog", c.fog.toFixed(2));
+    if (c.fog > 0) return;
+    c.el.classList.remove("fog");
+    c.el.setAttribute("aria-label", `卡片 ${c.text}`);
+    const m = c.el.querySelector(".mist"); if (m) void leave(m as HTMLElement, DUR.quick);
+    sfx("chime"); pop(c.el, .25);
+  }
+  private clearFog() { this.cards.forEach(c => { if (c.fog > 0) this.rubFog(c, 1e6); }); }
 
   /** 读当前这个音（词语里逐字读；没有单字读音就读整个词） */
   private sayCurrent(rate = 1) {
@@ -290,12 +352,25 @@ export class Battle {
     const s = () => this.g.scale;
     const at = (x: number, y: number) => `translate3d(${x - 50 * s()}px, ${y - 150 * s()}px, 0)`;
     const mine = (e: PointerEvent) => this.drag?.c === c && this.drag.id === e.pointerId ? this.drag : null;
+    let rub: { id: number; x: number; y: number; d: number } | null = null; // 擦黑雾的这一根手指
     c.el.addEventListener("pointerdown", e => {
+      if (c.fog > 0) {
+        if (rub || this.phase !== "spell") return;
+        rub = { id: e.pointerId, x: e.clientX, y: e.clientY, d: 0 };
+        try { c.el.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ }
+        return;
+      }
       if (this.phase !== "spell" || c.used || c.gone || this.drag) return;
       this.drag = { c, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, ghost: null, near: null, centers: [], at: { x: 0, y: 0 } };
       try { c.el.setPointerCapture(e.pointerId); } catch { /* 有的浏览器不支持 */ }
     });
     c.el.addEventListener("pointermove", e => {
+      if (rub && e.pointerId === rub.id) {
+        const step = Math.hypot(e.clientX - rub.x, e.clientY - rub.y) / s();
+        rub.x = e.clientX; rub.y = e.clientY; rub.d += step;
+        this.rubFog(c, step);
+        return;
+      }
       const d = mine(e);
       if (!d) return;
       if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) {
@@ -318,6 +393,11 @@ export class Battle {
       d.at = p; this.dragHover();
     });
     c.el.addEventListener("pointerup", e => {
+      if (rub && e.pointerId === rub.id) {
+        const tapped = rub.d < 20; rub = null;
+        if (tapped && c.fog > 0) { shake(c.el); this.g.toast("在卡片上来回擦一擦"); }
+        return;
+      }
       const d = mine(e);
       if (!d) return;
       const g = this.endDrag();
@@ -334,7 +414,7 @@ export class Battle {
       card.animate([{ scale: "1.08", rotate: "-3deg" }, { scale: "1", rotate: "0deg" }], { duration: DUR.base, easing: EASE.out });
       g.animate([{ transform: from }, { transform: g.style.transform }], { duration: DUR.base, easing: EASE.out }).finished.then(() => g.remove(), () => g.remove());
     });
-    const cancel = (e: PointerEvent) => { if (mine(e)) this.endDrag()?.remove(); };
+    const cancel = (e: PointerEvent) => { if (rub?.id === e.pointerId) rub = null; if (mine(e)) this.endDrag()?.remove(); };
     c.el.addEventListener("pointercancel", cancel);
     c.el.addEventListener("lostpointercapture", cancel);
   }
@@ -419,6 +499,7 @@ export class Battle {
     chosen.forEach((p, i) => { st[i] = p === syl.parts[i] ? "ok" : "bad"; if (st[i] === "bad") this.row.shake(i); });
     this.paint(st);
     sfx("nope");
+    this.mistakes++; this.sylWrong = true;
     this.setCombo(0);
     this.g.world.attack(false, () => sfx("miss"));
     if (spelled && spelled !== syl.written) {
@@ -502,6 +583,7 @@ export class Battle {
     }
     // 声调错了：读出这个调，再读一遍正确的
     this.phase = "busy";
+    if (!this.teaching) { this.mistakes++; this.sylWrong = true; }
     const spelled = compose(syl.parts, tone);
     this.setCombo(0);
     this.g.world.attack(false, () => sfx("miss"));
@@ -546,7 +628,7 @@ export class Battle {
     if (this.distance > 0) { await wait(300); return false; }
     this.phase = "busy";
     this.closeTone();
-    let blocked = false;
+    let blocked: "shield" | "pal" | null = null;
     await new Promise<void>(res => this.g.world.lunge(() => {
       sfx("bite");
       let hurt = false;
@@ -556,12 +638,13 @@ export class Battle {
         recordAnswer(this.g.profile, this.q.id, "wrong", this.g.run.runNo);
         this.g.hud.update();
         this.g.save();
-        hurt = r.heartLost; blocked = !r.heartLost && this.g.run.boons.includes("shield");
+        hurt = r.heartLost; blocked = r.blocked;
       }
       setTimeout(res, 0);
       return hurt;
     }));
-    if (blocked) { sfx("chime"); this.g.toast("竹盾挡住啦！"); void say("v:shield"); }
+    if (blocked === "shield") { sfx("chime"); this.g.toast("竹盾挡住啦！"); void say("v:shield"); }
+    if (blocked === "pal") { sfx("chime"); this.g.toast(`${this.pal?.name ?? "伙伴"}的石盾挡住啦！`); void say("v:pal-block"); }
     if (this.g.run.over === "lost") { this.phase = "done"; await wait(900); this.alive = false; this.g.runLost(); return true; }
     await wait(700);
     await this.teach();
@@ -575,6 +658,7 @@ export class Battle {
     this.hand.classList.remove("rest");
     this.distance = this.total; this.g.world.setApproach(this.distance, this.total);
     this.g.toast("看我怎么拼");
+    this.clearFog();
     await say("v:teach");
     this.slots.forEach((v, i) => { if (v !== null) this.returnCard(v, i); });
     this.slots = syl.parts.map(() => null);
@@ -600,6 +684,10 @@ export class Battle {
     // 一个音打一下；整题最后一个音出大招（冲上去连打再挑飞）
     const last = this.si === this.syls.length - 1;
     this.setCombo(this.combo + 1);
+    const perfect = !this.sylWrong;
+    if (perfect) { this.echo("完美！", false); sfx("coin"); }
+    let palFullNow = false;
+    if (this.pal) { palFullNow = palGain(this.g.run, perfect, this.pal.awake); this.paintPal(true); }
     await new Promise<void>(res => this.g.world.attack(true, () => {
       if (!this.alive) { res(); return; } // 已经离开这场战斗：不再动新画面和新神兽
       sfx("seal");
@@ -613,6 +701,7 @@ export class Battle {
     // 这个音打完了：手里的牌收走，下一手再发
     this.cards.forEach(c => playKeep(c.el, [{ opacity: getComputedStyle(c.el).opacity, translate: "0 0" }, { opacity: 0, translate: "0 18px" }], DUR.base, EASE.in, 300));
     await wait(1000);
+    if (palFullNow && this.alive) this.palCall();
     this.si++;
     if (this.si < this.syls.length) { this.beginSyllable(); if (this.multi) await this.sayCurrent(); return; }
     await this.finishItem();
@@ -631,6 +720,7 @@ export class Battle {
     this.g.save();
     if (this.counterTry && result === "correct") this.g.toast("完美反击！");
     if (this.multi) { await wait(300); await say(this.q.voice); }
+    if (this.mistakes === this.qMistakes && this.alive) { await wait(150); await say(`v:yay${1 + Math.floor(this.g.rng() * 3)}`); } // 整题一次没错：夸一句
     await wait(400);
     if (this.queued) {
       this.bossHpNow -= this.weak && result === "correct" ? 2 : 1;
@@ -650,7 +740,61 @@ export class Battle {
     if (!this.alive) return;
     this.phase = "done"; this.alive = false;
     this.g.hud.setHint(null);
-    this.onEnd();
+    this.g.world.setPalPower(0);
+    this.onEnd({ mistakes: this.mistakes });
+  }
+
+  // ---------- 伙伴 ----------
+  /** 伙伴按钮：外圈金线是攒的力气，攒满了整个按钮亮起来一跳一跳 */
+  private paintPal(gained = false) {
+    const b = this.palBtn, p = this.pal;
+    if (!b || !p) return;
+    const full = palFull(p.awake), now = Math.min(full, this.g.run.pal ?? 0);
+    b.style.setProperty("--k", (now / full).toFixed(3));
+    b.classList.toggle("ready", now >= full);
+    this.g.world.setPalPower(now / full);
+    if (gained) bump(b, now >= full ? 1.15 : 1.06);
+  }
+  /** 刚攒满：第一次手指指着伙伴按钮教一下，以后只亮起来、响一声 */
+  private palCall() {
+    sfx("chime");
+    if (this.g.tips.pal || !this.palBtn) return;
+    this.g.tips.pal = true; this.g.saveTips();
+    const r = this.palBtn.getBoundingClientRect();
+    const p = this.g.toStage({ clientX: r.left + r.width / 2, clientY: r.bottom });
+    const f = h("div", "tfinger pulse up", ICON.finger);
+    f.style.transform = `translate(${p.x - 18}px, ${p.y - 6}px)`;
+    this.root.append(f); enter(f.firstElementChild!, 0, 16);
+    void say("v:pal-ready");
+    setTimeout(() => void leave(f), 4500);
+  }
+  /** 叫伙伴出招：拼卡或划声调的时候都能叫，出招这一会儿先停一下手 */
+  private summon() {
+    const p = this.pal, b = this.palBtn;
+    if (!p || !b) return;
+    if (!palReady(this.g.run, p.awake)) { shake(b); this.g.toast(`${p.name}还在攒力气，拼对一个音攒一点`); return; }
+    if ((this.phase !== "spell" && this.phase !== "tone") || this.teaching || this.palBusy) { shake(b); this.g.toast("等一下再叫它"); return; }
+    this.palBusy = true;
+    const fx = palUse(this.g.run, p.skill, this.g.rng);
+    this.paintPal(); this.g.save();
+    const was = this.phase; this.phase = "busy";
+    clearTimeout(this.checkTimer);
+    this.endDrag()?.remove();
+    sfx("chime"); void say("v:pal-go");
+    this.g.world.palStrike(PAL_SKILL[p.skill].shout, () => {
+      if (!this.alive) return;
+      if (fx.armor) this.g.world.chip();
+      this.distance = this.total; this.g.world.setApproach(this.distance, this.total); // 神兽被撞回原处
+      this.g.hud.update();
+      const what = fx.heart ? "回了一颗心" : fx.hint ? `送你 ${HINT_INFO[fx.hint].icon} ${HINT_INFO[fx.hint].name}` : fx.stars ? `${ICON.star} +${fx.stars}` : fx.armor && fx.guard ? "撞碎铜甲，石盾护着你" : fx.armor ? "撞碎一块铜甲！" : "石盾护着你，能挡一口";
+      this.g.toast(`${p.name}：${what}`);
+      setTimeout(() => {
+        this.palBusy = false;
+        if (!this.alive || this.phase !== "busy") return;
+        this.phase = was;
+        if (was === "spell") this.scheduleCheck(); // 叫伙伴前已经放满的格子，接着判
+      }, 500);
+    });
   }
 
   // ---------- 提示道具 ----------

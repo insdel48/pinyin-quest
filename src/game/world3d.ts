@@ -8,6 +8,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { sfx } from "./audio";
 import { castShadows, setupLights, setupRenderer } from "./look";
@@ -21,6 +22,7 @@ const BASE = import.meta.env.BASE_URL;
 const CAM = new THREE.Vector3(0, 1.3, 6.6), LOOK = new THREE.Vector3(0, 1.25, 0);
 const GOLD = 0xffc15a, MIST = 0x9a5cff;
 const SHOW_X = 1.9; // 图鉴里神兽站的位置（左边是名单）
+const PAL_X = -2.55, PAL_Z = -1.1, PAL_H = 1.3; // 伙伴神兽站在小乐身后左边，缩到一米三高
 
 type Power = "light" | "heavy" | "finisher";
 let seed = 11;
@@ -41,8 +43,44 @@ const loader = new GLTFLoader(); loader.setDRACOLoader(draco);
 const models = new Map<string, Promise<GLTF>>();
 function loadModel(name: string) {
   let p = models.get(name);
-  if (!p) { p = loader.loadAsync(`${BASE}models/${name}.glb`); models.set(name, p); p.catch(() => models.delete(name)); }
+  if (!p) { p = loader.loadAsync(`${BASE}models/${name}.glb`).then(g => { if (name.startsWith("foes/")) mergeRigid(g.scene); return g; }); models.set(name, p); p.catch(() => models.delete(name)); }
   return p;
+}
+
+const isArmor = (o: THREE.Object3D | null) => { for (let a = o; a; a = a.parent) if (/^Armor\d+$/.test(a.name)) return true; return false; };
+/**
+ * 神兽身上的硬件（鬃毛卷、爪子、饰件）在模型里是上百个小零件，每个都要单独画一次。
+ * 下载后合并一次：挂在同一根骨头上、同一种材质的零件并成一件（跟着骨头动，样子不变）。
+ * 护甲片要一块块打飞，不合并；Core 是出招瞄准的位置，也不动。
+ */
+function mergeRigid(root: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const groups = new Map<string, { bone: THREE.Object3D; mat: THREE.Material; meshes: THREE.Mesh[] }>();
+  root.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || (m as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(m.material) || m.name === "Core" || isArmor(m)) return;
+    let bone: THREE.Object3D | null = m.parent;
+    while (bone && !(bone as THREE.Bone).isBone) bone = bone.parent;
+    if (!bone) return;
+    const g = m.geometry;
+    const sig = Object.keys(g.attributes).sort().join(",") + (g.index ? "|i" : "|n");
+    const key = `${bone.uuid}|${m.material.uuid}|${sig}`;
+    let grp = groups.get(key);
+    if (!grp) { grp = { bone, mat: m.material, meshes: [] }; groups.set(key, grp); }
+    grp.meshes.push(m);
+  });
+  for (const { bone, mat, meshes } of groups.values()) {
+    if (meshes.length < 2) continue;
+    const inv = bone.matrixWorld.clone().invert();
+    const geos = meshes.map(m => m.geometry.clone().applyMatrix4(inv.clone().multiply(m.matrixWorld)));
+    const merged = mergeGeometries(geos);
+    geos.forEach(g => g.dispose());
+    if (!merged) continue;
+    const one = new THREE.Mesh(merged, mat);
+    one.name = meshes[0].name;
+    bone.add(one);
+    for (const m of meshes) m.removeFromParent();
+  }
 }
 const bgTex = new Map<SceneId, THREE.Texture>();
 const texLoader = new THREE.TextureLoader();
@@ -119,6 +157,18 @@ function glyphTexture(ch: string) {
 interface Particle { s: THREE.Sprite; v: THREE.Vector3; life: number; max: number; size: number; grav: number; drag: number }
 interface Shard { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; own?: THREE.BufferGeometry }
 interface Foe { actor: Actor; root: THREE.Group; armor: THREE.Object3D[]; glow: THREE.MeshStandardMaterial[]; mats: THREE.MeshStandardMaterial[]; core: THREE.Object3D | null; top: number; hitY: number }
+interface Pal { id: string; actor: Actor; root: THREE.Group; glow: THREE.MeshStandardMaterial[]; mats: THREE.MeshStandardMaterial[]; fade: number }
+
+/** 克隆一份带骨骼的神兽，材质也各自一份（一直按透明材质画，淡入淡出只改透明度，不会重新编译着色器） */
+function cloneBeast(g: GLTF) {
+  const root = cloneSkinned(g.scene) as THREE.Group;
+  castShadows(root);
+  const mats = allMats(root).map(m => { const c = m.clone(); c.transparent = true; return c; });
+  const byName = new Map(mats.map(m => [m.name, m]));
+  const swap = (m: THREE.Material) => byName.get(m.name) ?? m;
+  root.traverse(o => { const mesh = o as THREE.Mesh; if (mesh.isMesh) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material); });
+  return { root, mats };
+}
 
 export class World {
   readonly renderer: THREE.WebGLRenderer;
@@ -260,7 +310,7 @@ export class World {
   }
 
   /** 打赢了：小乐做胜利动作 */
-  cheer() { this.heroActor?.play("Victory"); }
+  cheer() { this.heroActor?.play("Victory"); this.pal?.actor.play("Roar"); }
 
   /** 图鉴里展示一只净化过的神兽；null = 回到战斗场景 */
   showcase(model: string | null) {
@@ -275,8 +325,84 @@ export class World {
     this.loadFoe(model);
   }
 
-  /** 图鉴里小乐退场：他站的位置被左边的名单挡住，直接藏起来，不为看不见的东西付渲染代价 */
-  private heroShown(v: boolean) { this.hero.visible = v; }
+  /** 图鉴里小乐退场：他站的位置被左边的名单挡住，直接藏起来，不为看不见的东西付渲染代价（伙伴跟着一起） */
+  private heroShown(v: boolean) { this.hero.visible = v; if (this.pal) this.pal.root.visible = v; }
+
+  // ---------- 伙伴神兽 ----------
+  private pal: Pal | null = null;
+  private palWant: string | null = null;
+  private palPos = V(PAL_X, 0, PAL_Z);
+  private palPower = 0; // 伙伴能量 0~1：越满身上金光越亮
+  private palEpoch = 0;
+  /** 带哪只净化过的神兽出战（模型编号）；null = 不带。换下去的淡出，新来的在小乐身后淡入并吼一声 */
+  setPal(model: string | null) {
+    if (model === this.palWant) return;
+    this.palWant = model; this.palEpoch++;
+    const old = this.pal; this.pal = null;
+    if (old) {
+      const from = old.fade;
+      this.anim(DUR.base, k => { old.mats.forEach(m => { m.opacity = from * (1 - k); }); }, () => {
+        this.scene.remove(old.root);
+        old.root.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) (o as THREE.SkinnedMesh).skeleton.dispose(); });
+      });
+    }
+    if (!model) return;
+    void loadModel(`foes/${model}`).then(g => {
+      if (this.palWant !== model || this.pal) return;
+      const { root, mats } = cloneBeast(g);
+      // 净化过的神兽：身上被污染的铜甲和紫黑雾气都没有了（也和敌人一眼分得开）
+      root.traverse(o => { const m = o as THREE.Mesh; if (/^Armor\d+$/.test(o.name) || (m.isMesh && !Array.isArray(m.material) && /violet/i.test(m.material.name))) o.visible = false; });
+      const box = new THREE.Box3().setFromObject(root);
+      root.scale.setScalar(PAL_H / Math.max(0.5, box.max.y - box.min.y));
+      const holder = new THREE.Group(); holder.add(root);
+      holder.rotation.y = Math.PI - 0.45; // 模型面朝 -X：转过来面朝神兽，再稍微转向镜头
+      holder.visible = this.hero.visible;
+      const glow = glowMats(root);
+      glow.forEach(m => { m.emissive.set(GOLD); m.emissiveMap = null; m.needsUpdate = true; }); // 净化过的神兽：眼睛和纹路是金光（去掉原来的紫色发光贴图）
+      const pal: Pal = { id: model, actor: new Actor(root, g.animations), root: holder, glow, mats, fade: 0 };
+      mats.forEach(m => { m.opacity = 0; });
+      this.pal = pal; this.palPos.set(PAL_X, 0, PAL_Z);
+      this.scene.add(holder);
+      this.anim(DUR.page, k => { pal.fade = k; mats.forEach(m => { m.opacity = k; }); }, () => { if (this.pal === pal && !reducedMotion()) pal.actor.play("Roar"); });
+    }).catch(() => {});
+  }
+  /** 伙伴能量（0~1）：攒满时金光大盛，提醒孩子可以叫它了 */
+  setPalPower(frac: number) { this.palPower = Math.max(0, Math.min(1, frac)); }
+
+  /**
+   * 伙伴出招：仰头一吼，冲到神兽面前撞上去（重击），再跑回小乐身后。
+   * label 是撞上时飘起来的字；onLand 在撞上那一刻调用（换了场就直接调用，不再撞新来的神兽）。
+   */
+  palStrike(label: string, onLand: () => void) {
+    const pal = this.pal, ep = this.foeEpoch, pe = this.palEpoch;
+    if (!pal || !this.foe) { onLand(); return; }
+    const gone = () => ep !== this.foeEpoch || pe !== this.palEpoch;
+    pal.actor.play("Roar");
+    sfx("whoosh"); this.shake(0.05, 0.35);
+    this.sparks(this.palPos.clone().add(V(0, PAL_H * 0.6, 0)), 30, 0.9);
+    if (reducedMotion()) { this.anim(400, () => {}, () => { if (!gone()) this.impact(1.3, label); onLand(); }); return; }
+    const roar = Math.min(0.7, pal.actor.duration("Roar") * 0.45);
+    this.anim(roar * 1000, () => {}, () => {
+      if (gone()) { onLand(); return; }
+      pal.actor.play("Attack", 0.08);
+      const from = this.palPos.clone();
+      const to = V(this.foeX - 1.5, 0, FOE_Z + 0.5);
+      const dash = Math.max(380, (pal.actor.duration("Attack") || 1) * 450);
+      this.anim(dash, k => {
+        if (this.pal !== pal) return;
+        this.palPos.lerpVectors(from, to, k * k);
+        if (rnd() < 0.9) this.emit(this.palPos.clone().add(V(-0.3, 0.3 + rnd() * PAL_H * 0.6, rnd() * 0.4 - 0.2)), V(-1 - rnd(), rnd() * 0.5, 0), 0.4, 0.1 + rnd() * 0.1, GOLD, 0);
+      }, () => {
+        if (!gone()) {
+          this.impact(1.3, label);
+          this.shockwave(this.foeCore(), 2);
+          this.flash(0.35, "#ffe6b0");
+        }
+        onLand();
+        this.anim(650, k => { if (this.pal === pal) this.palPos.lerpVectors(to, V(PAL_X, 0, PAL_Z), 1 - (1 - k) ** 3); });
+      });
+    });
+  }
 
   /** 神兽材质一直按透明材质画（切换透明会让显卡重新编译着色器、卡一下），淡入淡出只改透明度；深度一直写，不会半途闪一下轮廓 */
   private fadeFoe(f: Foe, o: number) { for (const m of f.mats) m.opacity = o; }
@@ -305,12 +431,7 @@ export class World {
     if (!model) return;
     void loadModel(`foes/${model}`).then(g => {
       if (this.foeWant !== model || this.foe) return;
-      const root = cloneSkinned(g.scene) as THREE.Group;
-      castShadows(root);
-      const mats = allMats(root).map(m => { const c = m.clone(); c.transparent = true; return c; });
-      const byName = new Map(mats.map(m => [m.name, m]));
-      const swap = (m: THREE.Material) => byName.get(m.name) ?? m;
-      root.traverse(o => { const mesh = o as THREE.Mesh; if (mesh.isMesh) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material); });
+      const { root, mats } = cloneBeast(g);
       const box = new THREE.Box3().setFromObject(root);
       const armor: THREE.Object3D[] = [];
       for (let i = 1; i <= 12; i++) { const a = root.getObjectByName(`Armor${i}`); if (a) armor.push(a); }
@@ -344,6 +465,25 @@ export class World {
     if (!foe) return;
     const want = Math.min(foe.armor.length, Math.floor(frac * foe.armor.length + 1e-6));
     while (this.broken < want) this.breakArmor(foe.armor[this.broken++]);
+  }
+
+  /** 额外打掉一块护甲（伙伴猛冲）；最后一块留给大招 */
+  chip() {
+    const foe = this.foe;
+    if (foe && this.broken < foe.armor.length - 1) this.breakArmor(foe.armor[this.broken++]);
+  }
+
+  /** 神兽捣乱：仰头一吼，朝小乐这边喷一股黑雾 */
+  spew() {
+    const foe = this.foe;
+    if (!foe) return;
+    foe.actor.play("Roar");
+    sfx("whoosh"); this.shake(0.06, 0.5);
+    const at = this.foeCore();
+    for (let i = 0; i < 30; i++) {
+      const c = rnd() < 0.5 ? MIST : 0x2a1640;
+      this.emit(at.clone().add(V(-0.4, rnd() * 0.4, 0.3)), V(-2.5 - rnd() * 2.5, -0.6 + rnd() * 1.2, 0.8 + rnd()), 1 + rnd() * 0.8, 0.3 + rnd() * 0.4, c, -0.1, 1.2, c === MIST);
+    }
   }
 
   private breakArmor(plate: THREE.Object3D) {
@@ -619,6 +759,14 @@ export class World {
       this.heroFlash = Math.max(0, this.heroFlash - dt * 2.5);
       const f = this.heroFlash * this.heroFlash;
       this.heroMats.forEach(m => { if (!m.name.startsWith("glow")) m.emissive?.setRGB(0.35 * f, 0.07 * f, 0.05 * f); });
+    }
+
+    const pal = this.pal;
+    if (pal && pal.root.visible) {
+      pal.actor.mixer.update(gdt);
+      pal.root.position.copy(this.palPos);
+      const pg = 0.6 + this.palPower * 1.6 + (reduce || this.palPower < 1 ? 0 : Math.sin(t * 5) * 0.6);
+      pal.glow.forEach(m => { m.emissiveIntensity = pg; });
     }
 
     const foe = this.foe;
